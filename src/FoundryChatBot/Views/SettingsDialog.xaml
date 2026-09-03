@@ -1,0 +1,103 @@
+<Window x:Class="FoundryChatBot.Views.SettingsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Foundry Local Settings" 
+        Height="620" Width="520"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        Background="{StaticResource BrushBgDark}"
+        Foreground="{StaticResource BrushTextPrimary}"
+        FontFamily="Segoe UI Variable Display, Segoe UI, sans-serif">
+
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <StackPanel Grid.Row="0" Margin="0,0,0,20">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Width="36" Height="36" CornerRadius="10" Background="{StaticResource BrushAccentGradient}" Margin="0,0,12,0">
+                    <Path Data="{StaticResource IconSettings}" Fill="White" Width="18" Height="18" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <StackPanel>
+                    <TextBlock Text="AI Engine &amp; Storage Settings" FontSize="18" FontWeight="Bold" Foreground="{StaticResource BrushTextPrimary}"/>
+                    <TextBlock Text="Configure Microsoft AI Foundry Local and SQLite options" FontSize="12" Foreground="{StaticResource BrushTextMuted}"/>
+                </StackPanel>
+            </StackPanel>
+            <Border Height="1" Background="{StaticResource BrushBorder}" Margin="0,16,0,0"/>
+        </StackPanel>
+
+        <!-- Scrollable Settings Content -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,0,-8,0" Padding="0,0,8,0">
+            <StackPanel>
+
+                <!-- Execution Mode -->
+                <TextBlock Text="EXECUTION MODE" FontSize="11" FontWeight="Bold" Foreground="{StaticResource BrushAccent}" Margin="0,0,0,8"/>
+                <Border Background="{StaticResource BrushSurfaceElevated}" CornerRadius="12" BorderBrush="{StaticResource BrushBorder}" BorderThickness="1" Padding="14">
+                    <StackPanel>
+                        <RadioButton x:Name="RbDemo" Content="Demo / Offline Mode (Instant, no downloads needed)" 
+                                     Foreground="{StaticResource BrushTextPrimary}" Margin="0,0,0,10" IsChecked="True"/>
+                        <RadioButton x:Name="RbSdk" Content="Foundry Local In-Process SDK (On-device via WinML)" 
+                                     Foreground="{StaticResource BrushTextPrimary}" Margin="0,0,0,10"/>
+                        <RadioButton x:Name="RbRest" Content="Foundry Local REST Service (OpenAI-compatible server)" 
+                                     Foreground="{StaticResource BrushTextPrimary}"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- REST Endpoint URL -->
+                <TextBlock Text="FOUNDRY REST ENDPOINT URL" FontSize="11" FontWeight="Bold" Foreground="{StaticResource BrushAccent}" Margin="0,16,0,8"/>
+                <Border Background="{StaticResource BrushSurfaceElevated}" CornerRadius="10" BorderBrush="{StaticResource BrushBorder}" BorderThickness="1" Padding="12,8">
+                    <TextBox x:Name="TxtRestEndpoint" Style="{StaticResource ModernTextBox}" Text="http://localhost:5272/v1"/>
+                </Border>
+
+                <!-- Model Alias -->
+                <TextBlock Text="MODEL ALIAS" FontSize="11" FontWeight="Bold" Foreground="{StaticResource BrushAccent}" Margin="0,16,0,8"/>
+                <Border Background="{StaticResource BrushSurfaceElevated}" CornerRadius="10" BorderBrush="{StaticResource BrushBorder}" BorderThickness="1" Padding="12,8">
+                    <TextBox x:Name="TxtModelAlias" Style="{StaticResource ModernTextBox}" Text="phi-3.5-mini"/>
+                </Border>
+
+                <!-- Temperature Slider -->
+                <Grid Margin="0,16,0,8">
+                    <TextBlock Text="TEMPERATURE (CREATIVITY)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource BrushAccent}"/>
+                    <TextBlock x:Name="LblTempValue" HorizontalAlignment="Right" Foreground="{StaticResource BrushTextSecondary}" FontSize="12" FontWeight="SemiBold"/>
+                </Grid>
+                <Slider x:Name="SliderTemp" Minimum="0.0" Maximum="1.0" Value="0.7" SmallChange="0.05" LargeChange="0.1" 
+                        TickFrequency="0.1" IsSnapToTickEnabled="False" ValueChanged="SliderTemp_ValueChanged"/>
+
+                <!-- System Prompt -->
+                <TextBlock Text="SYSTEM PROMPT" FontSize="11" FontWeight="Bold" Foreground="{StaticResource BrushAccent}" Margin="0,16,0,8"/>
+                <Border Background="{StaticResource BrushSurfaceElevated}" CornerRadius="10" BorderBrush="{StaticResource BrushBorder}" BorderThickness="1" Padding="12,8">
+                    <TextBox x:Name="TxtSystemPrompt" Style="{StaticResource ModernTextBox}" Height="70" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+                </Border>
+
+                <!-- SQLite History Info -->
+                <TextBlock Text="SQLITE DATABASE STORAGE" FontSize="11" FontWeight="Bold" Foreground="{StaticResource BrushAccent}" Margin="0,16,0,8"/>
+                <Border Background="{StaticResource BrushSurfaceElevated}" CornerRadius="12" BorderBrush="{StaticResource BrushBorder}" BorderThickness="1" Padding="14">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            <Path Data="{StaticResource IconDatabase}" Fill="{StaticResource BrushAccent}" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBlock Text="Database Path:" FontWeight="SemiBold" Foreground="{StaticResource BrushTextPrimary}" FontSize="12"/>
+                        </StackPanel>
+                        <TextBlock x:Name="TxtDbPath" Foreground="{StaticResource BrushTextSecondary}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="Open Folder" Style="{StaticResource IconButton}" Click="BtnOpenDbFolder_Click" Margin="0,0,8,0"/>
+                            <Button Content="Clear All SQLite History" Style="{StaticResource IconButton}" Foreground="#EF4444" Click="BtnClearDb_Click"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Footer Action Buttons -->
+        <Border Grid.Row="2" Margin="0,16,0,0" Padding="0,16,0,0" BorderBrush="{StaticResource BrushBorder}" BorderThickness="0,1,0,0">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="Cancel" Width="90" Height="38" Style="{StaticResource IconButton}" Click="BtnCancel_Click" Margin="0,0,12,0"/>
+                <Button Content="Save &amp; Apply" Width="130" Height="38" Style="{StaticResource AccentButton}" Click="BtnSave_Click"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

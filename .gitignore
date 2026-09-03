@@ -1,0 +1,44 @@
+## Build and compilation outputs
+bin/
+obj/
+publish/
+publish-test/
+*.exe
+*.dll
+*.pdb
+*.runtimeconfig.json
+*.deps.json
+
+## Visual Studio & IDE files
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vscode/
+*.swp
+*~
+
+## SQLite Database files
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+## Inno Setup output
+installer/Output/
+Output/
+
+## AI Models and Cache
+models/
+.cache/
+foundry_cache/
+*.onnx
+*.onnx.data
+*.bin
+*.gguf
+
+## Logs and diagnostics
+*.log
+.system_generated/
