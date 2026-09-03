@@ -31,7 +31,8 @@ installer/Output/
 Output/
 
 ## AI Models and Cache
-models/
+/models/
+!src/**/Models/
 .cache/
 foundry_cache/
 *.onnx
