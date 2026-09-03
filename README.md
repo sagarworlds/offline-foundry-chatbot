@@ -172,5 +172,34 @@ Click the **⚙️ Settings** icon in the top right of the application:
 
 ---
 
+## 🚀 GitHub Release & CI/CD Workflow
+
+The repository includes an automated GitHub Actions release workflow (`.github/workflows/release.yml`) that builds, packages, and publishes releases to GitHub.
+
+### Triggering a Release
+
+#### Option 1: Git Tag (Recommended)
+Tag your commit with a semantic version prefixed with `v` and push the tag:
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+#### Option 2: Manual Trigger via GitHub Actions UI
+1. Navigate to the **Actions** tab in your GitHub repository.
+2. Select the **Release** workflow in the left sidebar.
+3. Click **Run workflow** and optionally provide:
+   - **Release tag** (e.g. `v1.0.1`)
+   - **Draft release** (`true`/`false`)
+   - **Pre-release** (`true`/`false`)
+
+### Generated Release Assets
+Every release automatically generates and publishes:
+* 📦 **`FoundryChatBot-Setup-v<version>.exe`** &mdash; Full Windows installer created with Inno Setup.
+* 🗜️ **`FoundryChatBot-v<version>-win-x64.zip`** &mdash; Portable zip package for zero-install direct execution.
+* 🔒 **`SHA256SUMS.txt`** &mdash; Cryptographic SHA-256 checksums to verify download authenticity.
+
+---
+
 ## 📄 License
 MIT License.

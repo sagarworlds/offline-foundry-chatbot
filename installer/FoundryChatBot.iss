@@ -2,7 +2,9 @@
 ; Target: 64-bit Windows (.NET 10 WPF + Microsoft AI Foundry Local + SQLite)
 
 #define MyAppName "Foundry AI ChatBot"
+#ifndef MyAppVersion
 #define MyAppVersion "1.0.0"
+#endif
 #define MyAppPublisher "Foundry Local Solutions"
 #define MyAppURL "https://learn.microsoft.com/azure/ai-foundry/foundry-local/"
 #define MyAppExeName "FoundryChatBot.exe"

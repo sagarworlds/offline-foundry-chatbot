@@ -8,6 +8,7 @@
 #>
 
 param (
+    [string]$Version = "",
     [switch]$SelfContained = $false
 )
 
@@ -32,7 +33,8 @@ if (Test-Path $PublishPath) {
 # Step 2: Publish .NET 10 WPF Application
 Write-Host "`n[2/3] Publishing .NET 10 WPF application (win-x64)..." -ForegroundColor Green
 $selfContainedArg = if ($SelfContained) { "--self-contained true" } else { "--self-contained false" }
-$publishCmd = "dotnet publish `"$ProjectPath`" -c Release -r win-x64 $selfContainedArg -o `"$PublishPath`""
+$versionArg = if ($Version) { "-p:Version=`"$Version`"" } else { "" }
+$publishCmd = "dotnet publish `"$ProjectPath`" -c Release -r win-x64 $selfContainedArg $versionArg -o `"$PublishPath`""
 Write-Host "Running: $publishCmd" -ForegroundColor DarkGray
 Invoke-Expression $publishCmd
 
@@ -72,11 +74,17 @@ if ($isccPath) {
         New-Item -ItemType Directory -Path $OutputDir | Out-Null
     }
 
-    & "$isccPath" "$InstallerScript"
+    $isccArgs = @()
+    if ($Version) {
+        $isccArgs += "/DMyAppVersion=$Version"
+    }
+    $isccArgs += "$InstallerScript"
+    & "$isccPath" @isccArgs
 
+    $displayVersion = if ($Version) { $Version } else { "1.0.0" }
     Write-Host "`n==================================================" -ForegroundColor Green
     Write-Host "  Installer generated successfully!               " -ForegroundColor Green
-    Write-Host "  Location: $OutputDir\FoundryChatBot-Setup-v1.0.exe" -ForegroundColor Green
+    Write-Host "  Location: $OutputDir\FoundryChatBot-Setup-v$displayVersion.exe" -ForegroundColor Green
     Write-Host "==================================================" -ForegroundColor Green
 } else {
     Write-Host "`nInno Setup Compiler (ISCC.exe) was not found in standard paths." -ForegroundColor Yellow
