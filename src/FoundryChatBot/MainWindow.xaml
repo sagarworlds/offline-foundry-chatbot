@@ -463,15 +463,16 @@
                                     <!-- Stop Button (When generating) -->
                                     <Button Style="{StaticResource IconButton}" Command="{Binding StopGenerationCommand}" 
                                             Visibility="{Binding IsGenerating, Converter={StaticResource BoolToVis}}"
+                                            Focusable="False"
                                             ToolTip="Stop generation" Background="#7F1D1D" Margin="0,0,4,0" Width="34" Height="34">
-                                        <Path Data="{StaticResource IconStop}" Fill="#EF4444" Width="13" Height="13" Stretch="Uniform"/>
+                                        <Path Data="{StaticResource IconStop}" Fill="#EF4444" Width="13" Height="13" Stretch="Uniform" IsHitTestVisible="False"/>
                                     </Button>
 
                                     <!-- Send Button -->
                                     <Button Style="{StaticResource RoundAccentButton}" Command="{Binding SendMessageCommand}" 
-                                            IsEnabled="{Binding CanSend}"
+                                            IsEnabled="{Binding CanSend}" Focusable="False"
                                             ToolTip="Send message" Width="34" Height="34" Padding="0">
-                                        <Path Data="{StaticResource IconSend}" Fill="White" Width="13" Height="13" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <Path Data="{StaticResource IconSend}" Fill="White" Width="13" Height="13" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
                                     </Button>
                                 </StackPanel>
                             </Grid>

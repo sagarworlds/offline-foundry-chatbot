@@ -44,9 +44,14 @@ public class MainViewModel : ViewModelBase
         get => _currentSession;
         set
         {
-            if (SetProperty(ref _currentSession, value) && value != null)
+            if (SetProperty(ref _currentSession, value))
             {
-                _ = LoadSessionMessagesAsync(value.Id);
+                OnPropertyChanged(nameof(CanSend));
+                CommandManager.InvalidateRequerySuggested();
+                if (value != null)
+                {
+                    _ = LoadSessionMessagesAsync(value.Id);
+                }
             }
         }
     }
@@ -54,7 +59,14 @@ public class MainViewModel : ViewModelBase
     public string UserInput
     {
         get => _userInput;
-        set => SetProperty(ref _userInput, value);
+        set
+        {
+            if (SetProperty(ref _userInput, value))
+            {
+                OnPropertyChanged(nameof(CanSend));
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
     }
 
     public bool IsGenerating
@@ -95,7 +107,7 @@ public class MainViewModel : ViewModelBase
     }
 
     public bool HasMessages => Messages.Count > 0;
-    public bool CanSend => !IsGenerating && !string.IsNullOrWhiteSpace(UserInput);
+    public bool CanSend => !IsGenerating && !string.IsNullOrWhiteSpace(UserInput) && CurrentSession != null;
 
     public string CurrentEngineName => Settings.Mode switch
     {
