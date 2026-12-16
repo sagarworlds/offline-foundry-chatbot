@@ -43,3 +43,8 @@ foundry_cache/
 ## Logs and diagnostics
 *.log
 .system_generated/
+
+## Release artifacts and test results
+*.zip
+SHA256SUMS.txt
+TestResults/

@@ -8,6 +8,7 @@ using Xunit;
 
 namespace FoundryChatBot.Tests;
 
+[Collection("Sqlite")]
 public sealed class SqliteHistoryServiceTests : IDisposable
 {
     private readonly string _tempDir;
@@ -32,7 +33,7 @@ public sealed class SqliteHistoryServiceTests : IDisposable
     [Fact]
     public async Task InitializeAndCrud_WorksEndToEnd()
     {
-        var service = new SqliteHistoryService();
+        using var service = new SqliteHistoryService();
         await service.InitializeAsync(_dbPath);
 
         var session = await service.CreateSessionAsync("Initial Title", "phi-3.5-mini");
@@ -76,7 +77,7 @@ public sealed class SqliteHistoryServiceTests : IDisposable
     [Fact]
     public async Task SaveMessage_EnforcesForeignKeyConstraint()
     {
-        var service = new SqliteHistoryService();
+        using var service = new SqliteHistoryService();
         await service.InitializeAsync(_dbPath);
 
         var orphanMessage = new ChatMessage
@@ -92,7 +93,7 @@ public sealed class SqliteHistoryServiceTests : IDisposable
     [Fact]
     public async Task ClearAllHistory_RemovesAllSessionsAndMessages()
     {
-        var service = new SqliteHistoryService();
+        using var service = new SqliteHistoryService();
         await service.InitializeAsync(_dbPath);
 
         var s1 = await service.CreateSessionAsync("One", "phi-3.5-mini");
@@ -102,5 +103,81 @@ public sealed class SqliteHistoryServiceTests : IDisposable
 
         Assert.Empty(await service.GetSessionsAsync());
         Assert.Empty(await service.GetMessagesAsync(s1.Id));
+    }
+
+    [Fact]
+    public async Task TouchSessionAndUpdateMessageContent_WorkAndPreserveOrdering()
+    {
+        using var service = new SqliteHistoryService();
+        await service.InitializeAsync(_dbPath);
+
+        var older = await service.CreateSessionAsync("Older", "phi-3.5-mini");
+        await Task.Delay(25);
+        var newer = await service.CreateSessionAsync("Newer", "phi-3.5-mini");
+
+        var initialOrder = await service.GetSessionsAsync();
+        Assert.Equal(newer.Id, initialOrder[0].Id);
+
+        await Task.Delay(25);
+        await service.TouchSessionAsync(older.Id);
+
+        var reordered = await service.GetSessionsAsync();
+        Assert.Equal(older.Id, reordered[0].Id);
+
+        var msg = new ChatMessage { SessionId = older.Id, Content = "Draft", Status = MessageStatus.Streaming };
+        await service.SaveMessageAsync(older.Id, msg);
+        await service.UpdateMessageContentAsync(msg.Id, "Finalized", MessageStatus.Completed);
+
+        var loaded = await service.GetMessagesAsync(older.Id);
+        Assert.Single(loaded);
+        Assert.Equal("Finalized", loaded[0].Content);
+        Assert.Equal(MessageStatus.Completed, loaded[0].Status);
+    }
+
+    [Fact]
+    public async Task CreateSession_AllowsNullModelAlias_AndNormalizesLocalTimestamps()
+    {
+        using var service = new SqliteHistoryService();
+        await service.InitializeAsync(_dbPath);
+
+        var session = await service.CreateSessionAsync("Null Model", null!);
+        var sessions = await service.GetSessionsAsync();
+        Assert.Single(sessions);
+        Assert.Equal("phi-3.5-mini", sessions[0].ModelAlias);
+
+        var t1Utc = new DateTime(2026, 6, 1, 10, 0, 0, DateTimeKind.Utc);
+        var t2Local = t1Utc.AddMinutes(5).ToLocalTime();
+
+        await service.SaveMessageAsync(session.Id, new ChatMessage
+        {
+            SessionId = session.Id,
+            Content = "First",
+            Timestamp = t1Utc
+        });
+        await service.SaveMessageAsync(session.Id, new ChatMessage
+        {
+            SessionId = session.Id,
+            Content = "Second",
+            Timestamp = t2Local
+        });
+
+        var msgs = await service.GetMessagesAsync(session.Id);
+        Assert.Equal(2, msgs.Count);
+        Assert.Equal("First", msgs[0].Content);
+        Assert.Equal("Second", msgs[1].Content);
+    }
+
+    [Fact]
+    public async Task InMemoryDatabase_PersistsAcrossOperationsUntilDisposed()
+    {
+        using var service = new SqliteHistoryService();
+        await service.InitializeAsync(":memory:");
+
+        var s = await service.CreateSessionAsync("Memory Chat", "phi-3.5-mini");
+        await service.SaveMessageAsync(s.Id, new ChatMessage { SessionId = s.Id, Content = "Ephemeral" });
+
+        var msgs = await service.GetMessagesAsync(s.Id);
+        Assert.Single(msgs);
+        Assert.Equal("Ephemeral", msgs[0].Content);
     }
 }

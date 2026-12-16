@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
@@ -44,7 +45,14 @@ public class FoundryRestService : IFoundryAiService
         FoundrySettings settings,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         string endpoint = BuildEndpoint(settings.RestEndpoint, "chat/completions");
+        if (!TryValidateHttpEndpoint(endpoint, out var endpointUri))
+        {
+            yield return $"[Configuration Error]: Invalid REST endpoint URL '{endpoint}'. Expected an absolute HTTP or HTTPS URL.";
+            yield break;
+        }
 
         var messagesList = new List<object>();
 
@@ -53,17 +61,20 @@ public class FoundryRestService : IFoundryAiService
             messagesList.Add(new { role = "system", content = settings.SystemPrompt });
         }
 
-        foreach (var msg in history)
+        if (history != null)
         {
-            if (msg.Status == MessageStatus.Completed && !string.IsNullOrWhiteSpace(msg.Content))
+            foreach (var msg in history)
             {
-                string roleName = msg.Role switch
+                if (msg.Status == MessageStatus.Completed && !string.IsNullOrWhiteSpace(msg.Content))
                 {
-                    MessageRole.Assistant => "assistant",
-                    MessageRole.System => "system",
-                    _ => "user"
-                };
-                messagesList.Add(new { role = roleName, content = msg.Content });
+                    string roleName = msg.Role switch
+                    {
+                        MessageRole.Assistant => "assistant",
+                        MessageRole.System => "system",
+                        _ => "user"
+                    };
+                    messagesList.Add(new { role = roleName, content = msg.Content });
+                }
             }
         }
 
@@ -82,30 +93,16 @@ public class FoundryRestService : IFoundryAiService
             Encoding.UTF8,
             "application/json");
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpointUri)
         {
             Content = jsonContent
         };
 
-        HttpResponseMessage? response = null;
-        string? requestError = null;
-
-        try
-        {
-            response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (TaskCanceledException)
-        {
-            requestError = $"[Timeout Error]: Request to {endpoint} timed out before the server responded.";
-        }
-        catch (HttpRequestException ex)
-        {
-            requestError = $"[Connection Error]: Unable to reach Foundry Local REST endpoint at {endpoint}.\n\nPlease ensure the Foundry Local server is running (e.g. `foundry-local serve`) or switch to Demo mode in Settings.\nDetails: {ex.Message}";
-        }
+        var (response, requestError) = await ExecuteSafeAsync(
+            () => _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken),
+            $"[Timeout Error]: Request to {endpoint} timed out before the server responded.",
+            ex => $"[Connection Error]: Unable to reach Foundry Local REST endpoint at {endpoint}.\n\nPlease ensure the Foundry Local server is running (e.g. `foundry-local serve`) or switch to Demo mode in Settings.\nDetails: {ex.Message}",
+            cancellationToken);
 
         if (requestError != null || response == null)
         {
@@ -115,54 +112,311 @@ public class FoundryRestService : IFoundryAiService
         }
 
         using var httpResponse = response;
+        Encoding responseEncoding = ResolveResponseEncoding(httpResponse);
+
         if (!httpResponse.IsSuccessStatusCode)
         {
-            string errorBody = await httpResponse.Content.ReadAsStringAsync(cancellationToken);
-            yield return $"[HTTP {(int)httpResponse.StatusCode} {httpResponse.StatusCode}]: {errorBody}";
+            var (errorBody, readError) = await ReadContentAsStringSafeAsync(httpResponse, responseEncoding, endpoint, cancellationToken);
+            if (readError != null)
+            {
+                yield return readError;
+                yield break;
+            }
+
+            yield return $"[HTTP {(int)httpResponse.StatusCode} {httpResponse.StatusCode}]: {errorBody ?? string.Empty}";
             yield break;
         }
 
-        await using var stream = await httpResponse.Content.ReadAsStreamAsync(cancellationToken);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-
-        while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        string? mediaType = httpResponse.Content?.Headers.ContentType?.MediaType;
+        if (IsJsonMediaType(mediaType))
         {
-            if (cancellationToken.IsCancellationRequested)
+            var (jsonBody, readError) = await ReadContentAsStringSafeAsync(httpResponse, responseEncoding, endpoint, cancellationToken);
+            if (readError != null)
+            {
+                yield return readError;
                 yield break;
+            }
 
-            if (string.IsNullOrWhiteSpace(line))
+            if (!string.IsNullOrWhiteSpace(jsonBody))
+            {
+                string? parsedText = ParseSseChunkText(jsonBody);
+                if (!string.IsNullOrEmpty(parsedText))
+                {
+                    yield return parsedText;
+                }
+            }
+
+            yield break;
+        }
+
+        if (httpResponse.Content == null)
+        {
+            yield break;
+        }
+
+        var (sseStream, streamError) = await ExecuteSafeAsync(
+            () => httpResponse.Content.ReadAsStreamAsync(cancellationToken),
+            $"[Timeout Error]: Request to {endpoint} timed out while opening the response stream.",
+            ex => $"[Connection Error]: Unable to open response stream from {endpoint}.\nDetails: {ex.Message}",
+            cancellationToken);
+
+        if (streamError != null || sseStream == null)
+        {
+            yield return streamError ?? "[Connection Error]: No response stream received from REST endpoint.";
+            yield break;
+        }
+
+        await using var stream = sseStream;
+        using var reader = new StreamReader(stream, responseEncoding, detectEncodingFromByteOrderMarks: true, bufferSize: 1024, leaveOpen: true);
+
+        var dataBuffer = new StringBuilder();
+        bool hasBufferedData = false;
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var (line, lineError) = await ExecuteSafeAsync(
+                () => reader.ReadLineAsync(cancellationToken).AsTask(),
+                $"[Timeout Error]: Request to {endpoint} timed out while reading the SSE stream.",
+                ex => $"[Connection Error]: Connection interrupted while reading SSE stream from {endpoint}.\nDetails: {ex.Message}",
+                cancellationToken);
+
+            if (lineError != null)
+            {
+                yield return lineError;
+                yield break;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (line == null || string.IsNullOrWhiteSpace(line))
+            {
+                if (hasBufferedData)
+                {
+                    var (chunkText, isDone) = ProcessBufferedSseEvent(dataBuffer);
+                    hasBufferedData = false;
+
+                    if (!string.IsNullOrEmpty(chunkText))
+                    {
+                        yield return chunkText;
+                    }
+
+                    if (isDone)
+                    {
+                        yield break;
+                    }
+                }
+
+                if (line == null)
+                {
+                    yield break;
+                }
+
                 continue;
+            }
 
             if (line.StartsWith("data:", StringComparison.Ordinal))
             {
-                string data = line["data:".Length..].Trim();
-                if (data == "[DONE]")
-                    break;
+                string dataLine = line.Length > 5 && line[5] == ' '
+                    ? line[6..]
+                    : line[5..];
 
-                string? chunkText = ParseSseChunkText(data);
-                if (!string.IsNullOrEmpty(chunkText))
+                if (hasBufferedData)
                 {
-                    yield return chunkText;
+                    dataBuffer.Append('\n');
                 }
+                dataBuffer.Append(dataLine);
+                hasBufferedData = true;
             }
         }
     }
 
-    internal static string? ParseSseChunkText(string jsonData)
+    private static bool TryValidateHttpEndpoint(string endpoint, [NotNullWhen(true)] out Uri? endpointUri)
+    {
+        if (Uri.TryCreate(endpoint, UriKind.Absolute, out var parsed) &&
+            (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps))
+        {
+            endpointUri = parsed;
+            return true;
+        }
+
+        endpointUri = null;
+        return false;
+    }
+
+    private static bool IsJsonMediaType(string? mediaType)
+    {
+        if (string.IsNullOrWhiteSpace(mediaType))
+        {
+            return false;
+        }
+
+        return string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(mediaType, "text/json", StringComparison.OrdinalIgnoreCase) ||
+               mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static Encoding ResolveResponseEncoding(HttpResponseMessage response)
+    {
+        string? charSet = response.Content?.Headers.ContentType?.CharSet;
+        if (!string.IsNullOrWhiteSpace(charSet))
+        {
+            string normalized = charSet.Trim().Trim('"');
+            if (!string.IsNullOrWhiteSpace(normalized))
+            {
+                try
+                {
+                    return Encoding.GetEncoding(normalized);
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+                {
+                    // Fall back safely to UTF-8 without BOM
+                }
+            }
+        }
+
+        return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    }
+
+    private static Task<(string? Result, string? ErrorMessage)> ReadContentAsStringSafeAsync(
+        HttpResponseMessage httpResponse,
+        Encoding encoding,
+        string endpoint,
+        CancellationToken cancellationToken)
+    {
+        if (httpResponse.Content == null)
+        {
+            return Task.FromResult<(string?, string?)>((string.Empty, null));
+        }
+
+        return ExecuteSafeAsync(
+            async () =>
+            {
+                await using var stream = await httpResponse.Content.ReadAsStreamAsync(cancellationToken);
+                using var reader = new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: true, bufferSize: 1024, leaveOpen: true);
+                return await reader.ReadToEndAsync(cancellationToken);
+            },
+            $"[Timeout Error]: Request to {endpoint} timed out while reading the response body.",
+            ex => $"[Connection Error]: Connection interrupted while reading response from {endpoint}.\nDetails: {ex.Message}",
+            cancellationToken);
+    }
+
+    private static async Task<(T? Result, string? ErrorMessage)> ExecuteSafeAsync<T>(
+        Func<Task<T>> operation,
+        string timeoutMessage,
+        Func<Exception, string> connectionErrorFactory,
+        CancellationToken cancellationToken) where T : class?
     {
         try
         {
+            T result = await operation();
+            return (result, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            return (null, timeoutMessage);
+        }
+        catch (HttpRequestException ex)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            return (null, connectionErrorFactory(ex));
+        }
+        catch (IOException ex)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            return (null, connectionErrorFactory(ex));
+        }
+    }
+
+    private static (string? ChunkText, bool IsDone) ProcessBufferedSseEvent(StringBuilder dataBuffer)
+    {
+        string payload = dataBuffer.ToString();
+        dataBuffer.Clear();
+
+        if (string.Equals(payload.Trim(), "[DONE]", StringComparison.Ordinal))
+        {
+            return (null, true);
+        }
+
+        return (ParseSseChunkText(payload), false);
+    }
+
+    internal static string? ParseSseChunkText(string jsonData)
+    {
+        if (string.IsNullOrWhiteSpace(jsonData))
+        {
+            return null;
+        }
+
+        try
+        {
             using var doc = JsonDocument.Parse(jsonData);
-            if (doc.RootElement.TryGetProperty("choices", out var choices) &&
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            if (root.TryGetProperty("error", out var errorElem) &&
+                errorElem.ValueKind != JsonValueKind.Null &&
+                errorElem.ValueKind != JsonValueKind.False)
+            {
+                string? errorMessage = null;
+                if (errorElem.ValueKind == JsonValueKind.Object &&
+                    errorElem.TryGetProperty("message", out var msgElem) &&
+                    msgElem.ValueKind == JsonValueKind.String)
+                {
+                    errorMessage = msgElem.GetString();
+                }
+                else if (errorElem.ValueKind == JsonValueKind.String)
+                {
+                    errorMessage = errorElem.GetString();
+                }
+
+                string displayError = !string.IsNullOrWhiteSpace(errorMessage)
+                    ? errorMessage
+                    : errorElem.GetRawText();
+
+                return $"[API Error]: {displayError}";
+            }
+
+            if (root.TryGetProperty("choices", out var choices) &&
                 choices.ValueKind == JsonValueKind.Array &&
                 choices.GetArrayLength() > 0)
             {
                 var choice = choices[0];
+                if (choice.ValueKind != JsonValueKind.Object)
+                {
+                    return null;
+                }
+
                 if (choice.TryGetProperty("delta", out var delta) &&
+                    delta.ValueKind == JsonValueKind.Object &&
                     delta.TryGetProperty("content", out var contentElem) &&
                     contentElem.ValueKind == JsonValueKind.String)
                 {
                     return contentElem.GetString();
+                }
+
+                if (choice.TryGetProperty("message", out var message) &&
+                    message.ValueKind == JsonValueKind.Object &&
+                    message.TryGetProperty("content", out var messageContentElem) &&
+                    messageContentElem.ValueKind == JsonValueKind.String)
+                {
+                    return messageContentElem.GetString();
                 }
 
                 if (choice.TryGetProperty("text", out var textElem) &&
@@ -172,7 +426,7 @@ public class FoundryRestService : IFoundryAiService
                 }
             }
         }
-        catch
+        catch (JsonException)
         {
             // Ignore malformed SSE chunk
         }
@@ -185,8 +439,13 @@ public class FoundryRestService : IFoundryAiService
         try
         {
             string modelsEndpoint = BuildEndpoint(settings.RestEndpoint, "models");
+            if (!TryValidateHttpEndpoint(modelsEndpoint, out var modelsUri))
+            {
+                return false;
+            }
+
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            using var resp = await _httpClient.GetAsync(modelsEndpoint, cts.Token);
+            using var resp = await _httpClient.GetAsync(modelsUri, cts.Token);
             return resp.IsSuccessStatusCode;
         }
         catch

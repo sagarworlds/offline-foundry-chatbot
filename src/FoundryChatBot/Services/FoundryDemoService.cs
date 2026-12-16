@@ -18,6 +18,8 @@ public class FoundryDemoService : IFoundryAiService
         FoundrySettings settings,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         string promptLower = userPrompt.Trim().ToLowerInvariant();
         string responseText = GenerateContextualResponse(promptLower, userPrompt);
 
@@ -27,8 +29,7 @@ public class FoundryDemoService : IFoundryAiService
 
         for (int i = 0; i < tokens.Length; i++)
         {
-            if (cancellationToken.IsCancellationRequested)
-                yield break;
+            cancellationToken.ThrowIfCancellationRequested();
 
             string token = (i == 0) ? tokens[i] : " " + tokens[i];
             yield return token;

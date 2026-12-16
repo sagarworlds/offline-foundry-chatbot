@@ -32,7 +32,7 @@ A modern, high-performance desktop AI chat application built with **.NET 10 WPF*
   * Automatically creates schema, indexes `(SessionId, Timestamp ASC)`, and performs cascading deletions when a session is removed.
   * Stored in `%LOCALAPPDATA%\FoundryChatBot\chat_history.db`.
 * **📦 Professional Inno Setup Installer**:
-  * Generates a compact, production-ready setup executable (`FoundryChatBot-Setup-v1.0.0.exe`).
+  * Generates a compact, production-ready setup executable (`FoundryChatBot-Setup-v1.0.1.exe`).
   * Creates Start Menu and Desktop shortcuts, clean uninstaller, and modern wizard UI.
   * Automated with `build_installer.ps1`.
 
@@ -42,45 +42,57 @@ A modern, high-performance desktop AI chat application built with **.NET 10 WPF*
 
 ```
 d:\Study\foundry-chat-bot/
+├── .github/
+│   └── workflows/
+│       └── release.yml                 # Automated CI/CD build, test, and GitHub Release workflow
 ├── .gitignore                          # Comprehensive .NET / WPF / SQLite / Inno Setup gitignore
+├── FoundryChatBot.slnx                 # .NET 10 solution file
 ├── implementation_plan.md              # Detailed architecture and implementation plan
 ├── README.md                           # Documentation and usage guide
 ├── build_installer.ps1                 # Automated publish & installer compilation script
 ├── installer/
 │   ├── FoundryChatBot.iss              # Inno Setup 6 configuration script
 │   └── Output/
-│       └── FoundryChatBot-Setup-v1.0.0.exe # Ready-to-distribute Windows installer
-└── src/
-    └── FoundryChatBot/
-        ├── FoundryChatBot.csproj       # .NET 10 WPF project targeting win-x64
-        ├── App.xaml                    # Application resources and merged style dictionaries
-        ├── App.xaml.cs                 # Application bootstrap
-        ├── MainWindow.xaml             # Fancy UI: Sidebar, Message Stream, Prompt Dock
-        ├── MainWindow.xaml.cs          # Auto-scroll, shortcuts (Enter / Shift+Enter), dialogs
-        ├── Converters/
-        │   └── Converters.cs           # Visibility, alignment, and inverted boolean converters
-        ├── Models/
-        │   ├── ChatMessage.cs          # Message entity with streaming notifications
-        │   ├── ConversationSession.cs  # Conversation session entity
-        │   └── FoundrySettings.cs      # User configuration (engine mode, endpoint, model alias)
-        ├── Services/
-        │   ├── ISqliteHistoryService.cs# SQLite persistence contract
-        │   ├── SqliteHistoryService.cs # SQLite implementation with Microsoft.Data.Sqlite
-        │   ├── IFoundryAiService.cs    # AI streaming contract
-        │   ├── FoundryLocalService.cs  # In-process Microsoft.AI.Foundry.Local SDK integration
-        │   ├── FoundryRestService.cs   # Foundry Local OpenAI-compatible REST client
-        │   ├── FoundryDemoService.cs   # Fallback smart demo response generator
-        │   └── SettingsService.cs      # Local JSON settings persistence
-        ├── ViewModels/
-        │   ├── ViewModelBase.cs        # INotifyPropertyChanged base
-        │   ├── RelayCommand.cs         # ICommand implementation
-        │   └── MainViewModel.cs        # Primary ViewModel managing chat stream, sessions, state
-        ├── Views/
-        │   ├── SettingsDialog.xaml     # Fancy Settings modal window
-        │   └── SettingsDialog.xaml.cs  # Settings logic and database reset options
-        └── Resources/
-            ├── Icons.xaml              # Clean vector SVG path geometry icons
-            └── Styles.xaml             # Dark theme palette, custom scrollbars, buttons, cards
+│       └── FoundryChatBot-Setup-v1.0.1.exe # Ready-to-distribute Windows installer
+├── src/
+│   └── FoundryChatBot/
+│       ├── FoundryChatBot.csproj       # .NET 10 WPF project targeting win-x64
+│       ├── App.xaml                    # Application resources and merged style dictionaries
+│       ├── App.xaml.cs                 # Application bootstrap and mutex lifecycle
+│       ├── AssemblyInfo.cs             # WPF assembly theme info attributes
+│       ├── MainWindow.xaml             # Fancy UI: Sidebar, Message Stream, Prompt Dock
+│       ├── MainWindow.xaml.cs          # Auto-scroll, shortcuts (Enter / Shift+Enter), dialogs
+│       ├── Converters/
+│       │   └── Converters.cs           # Visibility, alignment, and inverted boolean converters
+│       ├── Models/
+│       │   ├── ChatMessage.cs          # Message entity with streaming notifications
+│       │   ├── ConversationSession.cs  # Conversation session entity
+│       │   └── FoundrySettings.cs      # User configuration (engine mode, endpoint, model alias)
+│       ├── Services/
+│       │   ├── ISqliteHistoryService.cs# SQLite persistence contract
+│       │   ├── SqliteHistoryService.cs # SQLite implementation with Microsoft.Data.Sqlite
+│       │   ├── IFoundryAiService.cs    # AI streaming contract
+│       │   ├── FoundryLocalService.cs  # In-process Microsoft.AI.Foundry.Local SDK integration
+│       │   ├── FoundryRestService.cs   # Foundry Local OpenAI-compatible REST client
+│       │   ├── FoundryDemoService.cs   # Fallback smart demo response generator
+│       │   └── SettingsService.cs      # Local JSON settings persistence
+│       ├── ViewModels/
+│       │   ├── ViewModelBase.cs        # INotifyPropertyChanged base
+│       │   ├── RelayCommand.cs         # ICommand implementation
+│       │   └── MainViewModel.cs        # Primary ViewModel managing chat stream, sessions, state
+│       ├── Views/
+│       │   ├── SettingsDialog.xaml     # Fancy Settings modal window
+│       │   └── SettingsDialog.xaml.cs  # Settings logic and database reset options
+│       └── Resources/
+│           ├── Icons.xaml              # Clean vector SVG path geometry icons
+│           └── Styles.xaml             # Dark theme palette, custom scrollbars, buttons, cards
+└── tests/
+    └── FoundryChatBot.Tests/
+        ├── FoundryChatBot.Tests.csproj # xUnit test project targeting net10.0-windows
+        ├── FoundryRestServiceTests.cs  # Unit tests for REST streaming & error handling
+        ├── MainViewModelTests.cs       # Unit tests for chat state & session management
+        ├── SettingsServiceTests.cs     # Unit tests for JSON settings persistence
+        └── SqliteHistoryServiceTests.cs# Unit tests for SQLite schema & CRUD operations
 ```
 
 ---
@@ -88,7 +100,8 @@ d:\Study\foundry-chat-bot/
 ## 🚀 Prerequisites
 
 * **Windows 10 / 11 (64-bit)**
-* **.NET 10.0 SDK** (Installed on system: `10.0.400`)
+* **.NET 10 Windows Desktop Runtime (x64)** (Required to run the installed or portable application)
+* **.NET 10.0 SDK** (Required only for building and testing from source)
 * **Inno Setup 6** (Optional: required only for recompiling the installer `.exe`)
 
 ---
@@ -113,7 +126,7 @@ powershell -ExecutionPolicy Bypass -File .\build_installer.ps1
 ```
 The compiled installer will be output to:
 ```
-installer\Output\FoundryChatBot-Setup-v1.0.0.exe
+installer\Output\FoundryChatBot-Setup-v1.0.1.exe
 ```
 
 ---
@@ -155,13 +168,13 @@ CREATE INDEX IF NOT EXISTS idx_messages_session ON Messages(SessionId, Timestamp
 Foundry Local enables private, zero-cloud on-device AI inference.
 
 ### Using Local Models with the CLI
-To download models to your machine:
+To load a model into the local Foundry service or start the local REST server:
 ```bash
-# Download Microsoft's optimized small language model
-foundry-local model download phi-3.5-mini
+# Download (if needed) and load Microsoft's optimized small language model
+foundry model load phi-3.5-mini
 
 # Or start the local REST server
-foundry-local serve --port 5272
+foundry server start --port 5272
 ```
 
 ### Switching Engine Modes in the App
@@ -181,8 +194,8 @@ The repository includes an automated GitHub Actions release workflow (`.github/w
 #### Option 1: Git Tag (Recommended)
 Tag your commit with a semantic version prefixed with `v` and push the tag:
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.0.1
+git push origin v1.0.1
 ```
 
 #### Option 2: Manual Trigger via GitHub Actions UI

@@ -25,10 +25,21 @@ $PublishPath = Join-Path $RootPath "publish"
 $InstallerScript = Join-Path $RootPath "installer\FoundryChatBot.iss"
 $OutputDir = Join-Path $RootPath "installer\Output"
 
-if (-not $Version) {
+$Version = if ($null -eq $Version) { "" } else { $Version.Trim() }
+if ([string]::IsNullOrWhiteSpace($Version)) {
     $csprojXml = [xml](Get-Content $CsprojPath)
-    $Version = ($csprojXml.Project.PropertyGroup.Version | Select-Object -First 1)
-    if (-not $Version) { $Version = "1.0.1" }
+    $csprojVersion = ($csprojXml.Project.PropertyGroup.Version | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+    if (-not [string]::IsNullOrWhiteSpace($csprojVersion)) {
+        $Version = $csprojVersion.Trim()
+    } else {
+        $Version = "1.0.1"
+    }
+}
+
+$Version = ($Version -replace '^[vV]', '').Trim()
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+    Write-Error "Invalid semantic version '$Version'. Expected format: MAJOR.MINOR.PATCH[-prerelease] (e.g. 1.0.1 or 1.0.1-beta.1)." -ErrorAction Continue
+    exit 1
 }
 
 # Step 1: Clean old publish output
@@ -50,13 +61,14 @@ $publishArgs = @(
 )
 Write-Host "Running: dotnet $($publishArgs -join ' ')" -ForegroundColor DarkGray
 & dotnet @publishArgs
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "dotnet publish failed with exit code $LASTEXITCODE"
-    exit $LASTEXITCODE
+$exitCode = $LASTEXITCODE
+if ($exitCode -ne 0) {
+    Write-Error "dotnet publish failed with exit code $exitCode" -ErrorAction Continue
+    exit $exitCode
 }
 
 if (-not (Test-Path (Join-Path $PublishPath "FoundryChatBot.exe"))) {
-    Write-Error "Publish failed: FoundryChatBot.exe not found in $PublishPath"
+    Write-Error "Publish failed: FoundryChatBot.exe not found in $PublishPath" -ErrorAction Continue
     exit 1
 }
 Write-Host "Application published successfully to: $PublishPath" -ForegroundColor Green
@@ -73,8 +85,9 @@ $isccCandidates = @(
 
 $isccPath = $null
 foreach ($candidate in $isccCandidates) {
-    if (Get-Command $candidate -ErrorAction SilentlyContinue) {
-        $isccPath = (Get-Command $candidate).Source
+    $cmd = Get-Command $candidate -ErrorAction SilentlyContinue
+    if ($cmd) {
+        $isccPath = $cmd.Source
         break
     }
     if (Test-Path $candidate) {
@@ -96,9 +109,10 @@ if ($isccPath) {
         $InstallerScript
     )
     & $isccPath @isccArgs
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "Inno Setup compilation failed with exit code $LASTEXITCODE"
-        exit $LASTEXITCODE
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) {
+        Write-Error "Inno Setup compilation failed with exit code $exitCode" -ErrorAction Continue
+        exit $exitCode
     }
 
     Write-Host "`n==================================================" -ForegroundColor Green
@@ -111,4 +125,5 @@ if ($isccPath) {
     Write-Host "To generate the installer .exe:" -ForegroundColor White
     Write-Host "  1. Install Inno Setup: winget install JRSoftware.InnoSetup" -ForegroundColor White
     Write-Host "  2. Open installer\FoundryChatBot.iss in Inno Setup and click Compile (or re-run this script)." -ForegroundColor White
+    exit 0
 }

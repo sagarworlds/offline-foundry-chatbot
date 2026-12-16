@@ -13,6 +13,12 @@ using Xunit;
 
 namespace FoundryChatBot.Tests;
 
+[CollectionDefinition("Sqlite", DisableParallelization = true)]
+public sealed class SqliteTestCollection
+{
+}
+
+[Collection("Sqlite")]
 public sealed class MainViewModelTests : IDisposable
 {
     private readonly string _tempDir;
@@ -39,13 +45,15 @@ public sealed class MainViewModelTests : IDisposable
     private sealed class FakeAiService : IFoundryAiService
     {
         private readonly Func<CancellationToken, IAsyncEnumerable<string>> _streamFactory;
+        public string ProviderName { get; }
 
-        public FakeAiService(Func<CancellationToken, IAsyncEnumerable<string>> streamFactory)
+        public FakeAiService(
+            Func<CancellationToken, IAsyncEnumerable<string>> streamFactory,
+            string providerName = "Fake AI")
         {
             _streamFactory = streamFactory;
+            ProviderName = providerName;
         }
-
-        public string ProviderName => "Fake AI";
 
         public IAsyncEnumerable<string> StreamResponseAsync(
             IEnumerable<ChatMessage> history,
@@ -57,7 +65,11 @@ public sealed class MainViewModelTests : IDisposable
         public Task<bool> TestConnectionAsync(FoundrySettings settings) => Task.FromResult(true);
     }
 
-    private MainViewModel CreateViewModel(IFoundryAiService? demoService = null, Action<string>? copyAction = null)
+    private (MainViewModel ViewModel, SqliteHistoryService History) CreateViewModel(
+        IFoundryAiService? demoService = null,
+        IFoundryAiService? sdkService = null,
+        IFoundryAiService? restService = null,
+        Action<string>? copyAction = null)
     {
         var history = new SqliteHistoryService();
         var settingsService = new SettingsService(_settingsPath);
@@ -68,8 +80,11 @@ public sealed class MainViewModelTests : IDisposable
         };
         settingsService.SaveSettingsAsync(defaultSettings).GetAwaiter().GetResult();
 
-        var ai = demoService ?? new FakeAiService(_ => SimpleStream("Hello", " world"));
-        return new MainViewModel(history, settingsService, ai, ai, ai, copyAction);
+        var demo = demoService ?? new FakeAiService(_ => SimpleStream("Hello", " world"), "Demo");
+        var sdk = sdkService ?? demo;
+        var rest = restService ?? demo;
+        var vm = new MainViewModel(history, settingsService, sdk, rest, demo, copyAction);
+        return (vm, history);
     }
 
     private static async IAsyncEnumerable<string> SimpleStream(params string[] tokens)
@@ -84,7 +99,7 @@ public sealed class MainViewModelTests : IDisposable
     [Fact]
     public async Task SendMessageAsync_AutoTitlesFirstMessageOnly_AndPersists()
     {
-        var vm = CreateViewModel();
+        var (vm, _) = CreateViewModel();
         await vm.InitializeAsync();
 
         vm.UserInput = "First prompt question";
@@ -114,7 +129,7 @@ public sealed class MainViewModelTests : IDisposable
             await Task.Delay(Timeout.Infinite, ct);
         }
 
-        var vm = CreateViewModel(new FakeAiService(ControlledStream));
+        var (vm, _) = CreateViewModel(new FakeAiService(ControlledStream));
         await vm.InitializeAsync();
 
         var sessionA = vm.CurrentSession!;
@@ -126,17 +141,18 @@ public sealed class MainViewModelTests : IDisposable
         var generationTask = vm.SendMessageAsync();
         await firstTokenSent.Task;
 
+        var sessionALoaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.RequestScrollToBottom += () => sessionALoaded.TrySetResult();
+
         // Switch back to sessionA mid-stream
         vm.CurrentSession = sessionA;
         await generationTask;
-
-        // Allow LoadSessionMessagesSafeAsync to finish
-        await Task.Delay(100);
+        await sessionALoaded.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(sessionA.Id, vm.CurrentSession.Id);
         Assert.Empty(vm.Messages); // sessionA had no messages
 
-        var historyCheck = new SqliteHistoryService();
+        using var historyCheck = new SqliteHistoryService();
         await historyCheck.InitializeAsync(_dbPath);
         var sessionBMessages = await historyCheck.GetMessagesAsync(sessionB.Id);
         Assert.Equal(2, sessionBMessages.Count);
@@ -144,29 +160,174 @@ public sealed class MainViewModelTests : IDisposable
     }
 
     [Fact]
-    public async Task OpenSettingsAsync_WhenHistoryCleared_ResetsSessionsAndMessages()
+    public async Task OpenSettingsAsync_WhenHistoryCleared_ClearsSqliteAndResetsSessionsAndMessages()
     {
-        var vm = CreateViewModel();
+        var (vm, history) = CreateViewModel();
         await vm.InitializeAsync();
 
         vm.UserInput = "Message to clear";
         await vm.SendMessageAsync();
         Assert.Equal(2, vm.Messages.Count);
+        string oldSessionId = vm.CurrentSession!.Id;
 
-        vm.RequestOpenSettingsDialog += _ => Task.FromResult<SettingsDialogResult?>(
-            new SettingsDialogResult(null, HistoryCleared: true));
+        vm.RequestOpenSettingsDialog += async _ =>
+        {
+            await history.ClearAllHistoryAsync();
+            return new SettingsDialogResult(null, HistoryCleared: true);
+        };
 
         await vm.OpenSettingsAsync();
 
         Assert.Single(vm.Sessions);
+        Assert.NotEqual(oldSessionId, vm.CurrentSession!.Id);
         Assert.Empty(vm.Messages);
         Assert.Equal("SQLite history cleared", vm.StatusText);
+
+        var persistedSessions = await history.GetSessionsAsync();
+        Assert.Single(persistedSessions);
+        Assert.Equal(vm.CurrentSession.Id, persistedSessions[0].Id);
+        Assert.Empty(await history.GetMessagesAsync(oldSessionId));
+    }
+
+    [Fact]
+    public async Task DeleteSessionAsync_WhenSelectedItemResetsToNullOnRemove_SelectsNextOrCreatesFresh()
+    {
+        var (vm, _) = CreateViewModel();
+        await vm.InitializeAsync();
+
+        var sessionA = vm.CurrentSession!;
+        await vm.CreateNewSessionAsync();
+        var sessionB = vm.CurrentSession!;
+
+        // Simulate WPF ListBox TwoWay SelectedItem binding clearing CurrentSession when selected item is removed.
+        vm.Sessions.CollectionChanged += (_, e) =>
+        {
+            if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Remove &&
+                e.OldItems != null &&
+                e.OldItems.Contains(vm.CurrentSession))
+            {
+                vm.CurrentSession = null;
+            }
+        };
+
+        await vm.DeleteSessionAsync(sessionB);
+
+        Assert.NotNull(vm.CurrentSession);
+        Assert.Equal(sessionA.Id, vm.CurrentSession!.Id);
+        Assert.Single(vm.Sessions);
+
+        await vm.DeleteSessionAsync(sessionA);
+
+        Assert.NotNull(vm.CurrentSession);
+        Assert.Single(vm.Sessions);
+        Assert.NotEqual(sessionA.Id, vm.CurrentSession!.Id);
+    }
+
+    [Fact]
+    public async Task StopGenerationCommand_StopsActiveStreamAndMarksCompleted()
+    {
+        var firstToken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async IAsyncEnumerable<string> SlowStream([EnumeratorCancellation] CancellationToken ct)
+        {
+            yield return "Chunk1";
+            firstToken.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        }
+
+        var (vm, _) = CreateViewModel(new FakeAiService(SlowStream));
+        await vm.InitializeAsync();
+
+        vm.UserInput = "Start";
+        var task = vm.SendMessageAsync();
+        await firstToken.Task;
+
+        Assert.True(vm.StopGenerationCommand.CanExecute(null));
+        vm.StopGenerationCommand.Execute(null);
+        await task;
+
+        Assert.False(vm.IsGenerating);
+        Assert.Equal("Generation stopped", vm.StatusText);
+        Assert.Equal(MessageStatus.Completed, vm.Messages[1].Status);
+        Assert.Equal("Chunk1", vm.Messages[1].Content);
+    }
+
+    [Fact]
+    public async Task ClearCurrentChatAsync_ReplacesSessionAndClearsMessages()
+    {
+        var (vm, _) = CreateViewModel();
+        await vm.InitializeAsync();
+
+        string originalId = vm.CurrentSession!.Id;
+        vm.UserInput = "Some message";
+        await vm.SendMessageAsync();
+        Assert.Equal(2, vm.Messages.Count);
+
+        await vm.ClearCurrentChatAsync();
+
+        Assert.Empty(vm.Messages);
+        Assert.Single(vm.Sessions);
+        Assert.NotEqual(originalId, vm.CurrentSession!.Id);
+        Assert.Equal("Chat cleared", vm.StatusText);
+    }
+
+    [Fact]
+    public async Task SendQuickPromptCommand_DisabledWhenNoCurrentSession_AndSendsWhenSessionExists()
+    {
+        var (vm, _) = CreateViewModel();
+        Assert.False(vm.SendQuickPromptCommand.CanExecute("Quick question"));
+
+        await vm.InitializeAsync();
+        Assert.True(vm.SendQuickPromptCommand.CanExecute("Quick question"));
+
+        var asyncCmd = Assert.IsType<AsyncRelayCommand>(vm.SendQuickPromptCommand);
+        await asyncCmd.ExecuteAsync("Quick question");
+
+        Assert.Equal(2, vm.Messages.Count);
+        Assert.Equal("Quick question", vm.Messages[0].Content);
+        Assert.Equal("Hello world", vm.Messages[1].Content);
+    }
+
+    [Fact]
+    public async Task SendMessageAsync_WhenAiServiceThrows_SetsErrorStatusAndPersists()
+    {
+        async IAsyncEnumerable<string> FailingStream([EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            yield return "Before";
+            throw new InvalidOperationException("Engine crashed");
+        }
+
+        var (vm, _) = CreateViewModel(new FakeAiService(FailingStream));
+        await vm.InitializeAsync();
+
+        vm.UserInput = "Trigger error";
+        await vm.SendMessageAsync();
+
+        Assert.False(vm.IsGenerating);
+        Assert.Equal("Generation failed", vm.StatusText);
+        Assert.Equal(MessageStatus.Error, vm.Messages[1].Status);
+        Assert.Contains("Engine crashed", vm.Messages[1].Content);
+    }
+
+    [Fact]
+    public void GetActiveAiService_RoutesToConfiguredExecutionMode()
+    {
+        var sdk = new FakeAiService(_ => SimpleStream("sdk"), "SDK");
+        var rest = new FakeAiService(_ => SimpleStream("rest"), "REST");
+        var demo = new FakeAiService(_ => SimpleStream("demo"), "DEMO");
+
+        var (vm, _) = CreateViewModel(demoService: demo, sdkService: sdk, restService: rest);
+
+        Assert.Same(demo, vm.GetActiveAiService(FoundryExecutionMode.Demo));
+        Assert.Same(sdk, vm.GetActiveAiService(FoundryExecutionMode.Sdk));
+        Assert.Same(rest, vm.GetActiveAiService(FoundryExecutionMode.Rest));
     }
 
     [Fact]
     public void CopyMessageCommand_WhenClipboardThrowsExternalException_ShowsRetryNotice()
     {
-        var vm = CreateViewModel(copyAction: _ => throw new ExternalException("Clipboard locked"));
+        var (vm, _) = CreateViewModel(copyAction: _ => throw new ExternalException("Clipboard locked"));
         var msg = new ChatMessage { Role = MessageRole.Assistant, Content = "Copy me" };
 
         vm.CopyMessageCommand.Execute(msg);

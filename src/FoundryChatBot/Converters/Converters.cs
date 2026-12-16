@@ -28,7 +28,7 @@ public class StringNullOrEmptyToVisibilityConverter : IValueConverter
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
-        bool isEmpty = string.IsNullOrWhiteSpace(value as string);
+        bool isEmpty = string.IsNullOrEmpty(value as string);
         if (Invert) isEmpty = !isEmpty;
         return isEmpty ? Visibility.Visible : Visibility.Collapsed;
     }

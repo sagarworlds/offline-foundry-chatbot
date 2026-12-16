@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
 
@@ -7,8 +8,20 @@ namespace FoundryChatBot;
 
 public partial class App : Application
 {
+    private Mutex? _appMutex;
+
     protected override void OnStartup(StartupEventArgs e)
     {
+        try
+        {
+            // Hold a named mutex without blocking multiple windows so the installer/uninstaller can detect running instances.
+            _appMutex = new Mutex(false, "FoundryChatBot_App_Mutex");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Another instance running with higher privileges in this session already holds the mutex.
+        }
+
         base.OnStartup(e);
 
         AppDomain.CurrentDomain.UnhandledException += (sender, args) =>
@@ -26,6 +39,13 @@ public partial class App : Application
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
         };
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _appMutex?.Dispose();
+        _appMutex = null;
+        base.OnExit(e);
     }
 
     private static void LogCrash(string source, Exception? ex)

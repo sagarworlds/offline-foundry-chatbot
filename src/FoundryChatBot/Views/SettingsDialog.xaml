@@ -44,10 +44,14 @@
                                      Foreground="{StaticResource BrushTextPrimary}" Margin="0,0,0,10"/>
                         <RadioButton x:Name="RbRest" Content="Foundry Local REST Service (OpenAI-compatible server)" 
                                      Foreground="{StaticResource BrushTextPrimary}" Margin="0,0,0,12"/>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="BtnTestConnection" Content="Test Connection" Style="{StaticResource TopBarNavButton}" Padding="10,5" Click="BtnTestConnection_Click"/>
-                            <TextBlock x:Name="LblConnectionStatus" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource BrushTextSecondary}"/>
-                        </StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button Grid.Column="0" x:Name="BtnTestConnection" Content="Test Connection" Style="{StaticResource TopBarNavButton}" Padding="10,5" Click="BtnTestConnection_Click" VerticalAlignment="Top"/>
+                            <TextBlock Grid.Column="1" x:Name="LblConnectionStatus" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource BrushTextSecondary}" TextWrapping="Wrap"/>
+                        </Grid>
                     </StackPanel>
                 </Border>
 
