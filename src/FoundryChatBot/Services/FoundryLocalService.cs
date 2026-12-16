@@ -17,12 +17,12 @@ public class FoundryLocalService : IFoundryAiService
 
     public string ProviderName => "Foundry Local (In-Process SDK)";
 
-    private async Task<bool> EnsureInitializedAsync(FoundrySettings settings)
+    private async Task<bool> EnsureInitializedAsync(CancellationToken cancellationToken = default)
     {
         if (_isInitialized)
             return true;
 
-        await _initLock.WaitAsync();
+        await _initLock.WaitAsync(cancellationToken);
         try
         {
             if (_isInitialized)
@@ -36,6 +36,10 @@ public class FoundryLocalService : IFoundryAiService
             await FoundryLocalManager.CreateAsync(config, NullLogger.Instance);
             _isInitialized = true;
             return true;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch
         {
@@ -54,7 +58,7 @@ public class FoundryLocalService : IFoundryAiService
         FoundrySettings settings,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        bool initialized = await EnsureInitializedAsync(settings);
+        bool initialized = await EnsureInitializedAsync(cancellationToken);
         string? failureNote = null;
         string? completionResult = null;
 
@@ -104,12 +108,17 @@ public class FoundryLocalService : IFoundryAiService
 #pragma warning disable CS0618
                     var client = await model.GetChatClientAsync();
 #pragma warning restore CS0618
-                    var resp = await client.CompleteChatAsync(messages);
+                    client.Settings.Temperature = (float)settings.Temperature;
+                    var resp = await client.CompleteChatAsync(messages, cancellationToken);
                     if (resp != null && resp.Choices != null && resp.Choices.Count > 0)
                     {
                         completionResult = resp.Choices[0].Message.Content;
                     }
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -131,13 +140,15 @@ public class FoundryLocalService : IFoundryAiService
 
         if (!string.IsNullOrEmpty(completionResult))
         {
-            foreach (var word in completionResult.Split(' '))
+            const int chunkSize = 6;
+            for (int i = 0; i < completionResult.Length; i += chunkSize)
             {
                 if (cancellationToken.IsCancellationRequested)
                     yield break;
 
-                yield return word + " ";
-                await Task.Delay(20, cancellationToken);
+                int len = Math.Min(chunkSize, completionResult.Length - i);
+                yield return completionResult.Substring(i, len);
+                await Task.Delay(12, cancellationToken);
             }
         }
     }
@@ -146,7 +157,7 @@ public class FoundryLocalService : IFoundryAiService
     {
         try
         {
-            return await EnsureInitializedAsync(settings);
+            return await EnsureInitializedAsync();
         }
         catch
         {

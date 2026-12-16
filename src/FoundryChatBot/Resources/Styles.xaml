@@ -298,6 +298,17 @@
         </Setter>
     </Style>
 
+    <!-- Selectable Read-Only Chat Message TextBox -->
+    <Style x:Key="SelectableMessageTextBox" TargetType="{x:Type TextBox}" BasedOn="{StaticResource ModernTextBox}">
+        <Setter Property="IsReadOnly" Value="True"/>
+        <Setter Property="IsReadOnlyCaretVisible" Value="False"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+        <Setter Property="VerticalScrollBarVisibility" Value="Disabled"/>
+        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Cursor" Value="IBeam"/>
+    </Style>
+
     <!-- Quick Starter Card Button -->
     <Style x:Key="SuggestionCardButton" TargetType="{x:Type Button}">
         <Setter Property="Background" Value="#151E2E"/>

@@ -3,7 +3,7 @@
 
 #define MyAppName "Foundry AI ChatBot"
 #ifndef MyAppVersion
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #endif
 #define MyAppPublisher "Foundry Local Solutions"
 #define MyAppURL "https://learn.microsoft.com/azure/ai-foundry/foundry-local/"

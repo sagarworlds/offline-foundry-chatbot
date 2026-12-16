@@ -28,3 +28,5 @@ public class FoundrySettings
         "FoundryChatBot",
         "settings.json");
 }
+
+public sealed record SettingsDialogResult(FoundrySettings? UpdatedSettings, bool HistoryCleared);

@@ -20,9 +20,16 @@ Write-Host "==================================================" -ForegroundColor
 
 $RootPath = $PSScriptRoot
 $ProjectPath = Join-Path $RootPath "src\FoundryChatBot"
+$CsprojPath = Join-Path $ProjectPath "FoundryChatBot.csproj"
 $PublishPath = Join-Path $RootPath "publish"
 $InstallerScript = Join-Path $RootPath "installer\FoundryChatBot.iss"
 $OutputDir = Join-Path $RootPath "installer\Output"
+
+if (-not $Version) {
+    $csprojXml = [xml](Get-Content $CsprojPath)
+    $Version = ($csprojXml.Project.PropertyGroup.Version | Select-Object -First 1)
+    if (-not $Version) { $Version = "1.0.1" }
+}
 
 # Step 1: Clean old publish output
 if (Test-Path $PublishPath) {
@@ -31,12 +38,22 @@ if (Test-Path $PublishPath) {
 }
 
 # Step 2: Publish .NET 10 WPF Application
-Write-Host "`n[2/3] Publishing .NET 10 WPF application (win-x64)..." -ForegroundColor Green
-$selfContainedArg = if ($SelfContained) { "--self-contained true" } else { "--self-contained false" }
-$versionArg = if ($Version) { "-p:Version=`"$Version`"" } else { "" }
-$publishCmd = "dotnet publish `"$ProjectPath`" -c Release -r win-x64 $selfContainedArg $versionArg -o `"$PublishPath`""
-Write-Host "Running: $publishCmd" -ForegroundColor DarkGray
-Invoke-Expression $publishCmd
+Write-Host "`n[2/3] Publishing .NET 10 WPF application (win-x64, v$Version)..." -ForegroundColor Green
+$selfContainedValue = if ($SelfContained) { "true" } else { "false" }
+$publishArgs = @(
+    "publish", $ProjectPath,
+    "-c", "Release",
+    "-r", "win-x64",
+    "--self-contained", $selfContainedValue,
+    "-p:Version=$Version",
+    "-o", $PublishPath
+)
+Write-Host "Running: dotnet $($publishArgs -join ' ')" -ForegroundColor DarkGray
+& dotnet @publishArgs
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "dotnet publish failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
 
 if (-not (Test-Path (Join-Path $PublishPath "FoundryChatBot.exe"))) {
     Write-Error "Publish failed: FoundryChatBot.exe not found in $PublishPath"
@@ -74,17 +91,19 @@ if ($isccPath) {
         New-Item -ItemType Directory -Path $OutputDir | Out-Null
     }
 
-    $isccArgs = @()
-    if ($Version) {
-        $isccArgs += "/DMyAppVersion=$Version"
+    $isccArgs = @(
+        "/DMyAppVersion=$Version",
+        $InstallerScript
+    )
+    & $isccPath @isccArgs
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Inno Setup compilation failed with exit code $LASTEXITCODE"
+        exit $LASTEXITCODE
     }
-    $isccArgs += "$InstallerScript"
-    & "$isccPath" @isccArgs
 
-    $displayVersion = if ($Version) { $Version } else { "1.0.0" }
     Write-Host "`n==================================================" -ForegroundColor Green
     Write-Host "  Installer generated successfully!               " -ForegroundColor Green
-    Write-Host "  Location: $OutputDir\FoundryChatBot-Setup-v$displayVersion.exe" -ForegroundColor Green
+    Write-Host "  Location: $OutputDir\FoundryChatBot-Setup-v$Version.exe" -ForegroundColor Green
     Write-Host "==================================================" -ForegroundColor Green
 } else {
     Write-Host "`nInno Setup Compiler (ISCC.exe) was not found in standard paths." -ForegroundColor Yellow

@@ -2,4 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/FoundryChatBot/FoundryChatBot.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/FoundryChatBot.Tests/FoundryChatBot.Tests.csproj" />
+  </Folder>
 </Solution>

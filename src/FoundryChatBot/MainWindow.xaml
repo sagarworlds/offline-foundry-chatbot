@@ -9,10 +9,21 @@
         Title="Foundry Local AI ChatBot" 
         Height="700" Width="1100"
         MinHeight="520" MinWidth="780"
+        WindowStyle="None"
+        ResizeMode="CanResizeWithGrip"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BrushBgDark}"
         Foreground="{StaticResource BrushTextPrimary}"
-        FontFamily="Segoe UI Variable Display, Segoe UI, sans-serif">
+        FontFamily="Segoe UI Variable Display, Segoe UI, sans-serif"
+        PreviewKeyDown="Window_PreviewKeyDown">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="48"
+                      ResizeBorderThickness="6"
+                      CornerRadius="0"
+                      GlassFrameThickness="0"
+                      UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
 
     <Window.Resources>
         <converters:BoolToVisibilityConverter x:Key="BoolToVis"/>
@@ -32,7 +43,7 @@
         </Storyboard>
     </Window.Resources>
 
-    <Grid>
+    <Grid x:Name="RootLayoutGrid">
         <Grid.RowDefinitions>
             <!-- Top App Bar (Always Visible Across Entire Screen) -->
             <RowDefinition Height="Auto"/>
@@ -63,7 +74,7 @@
                     <TextBlock Text="Foundry AI" FontSize="15" FontWeight="Bold" Foreground="{StaticResource BrushTextPrimary}" VerticalAlignment="Center" Margin="0,0,16,0"/>
 
                     <!-- PROMINENT NEW CONVERSATION BUTTON (OUTSIDE PANEL) -->
-                    <Button Style="{StaticResource AccentButton}" Command="{Binding NewSessionCommand}" Padding="12,6" Margin="0,0,8,0" ToolTip="Start a brand new chat session">
+                    <Button Style="{StaticResource AccentButton}" Command="{Binding NewSessionCommand}" WindowChrome.IsHitTestVisibleInChrome="True" Padding="12,6" Margin="0,0,8,0" ToolTip="Start a brand new chat session (Ctrl+N)">
                         <StackPanel Orientation="Horizontal">
                             <Path Data="{StaticResource IconPlus}" Fill="White" Width="12" Height="12" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center"/>
                             <TextBlock Text="New Chat" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
@@ -71,7 +82,7 @@
                     </Button>
 
                     <!-- TOGGLE HISTORY BUTTON -->
-                    <Button Style="{StaticResource TopBarNavButton}" Command="{Binding ToggleSidebarCommand}" Margin="0,0,8,0" ToolTip="Toggle conversation history panel">
+                    <Button Style="{StaticResource TopBarNavButton}" Command="{Binding ToggleSidebarCommand}" WindowChrome.IsHitTestVisibleInChrome="True" Margin="0,0,8,0" ToolTip="Toggle conversation history panel">
                         <StackPanel Orientation="Horizontal">
                             <Path Data="{StaticResource IconDatabase}" Fill="{StaticResource BrushAccent}" Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0" VerticalAlignment="Center"/>
                             <TextBlock Text="History" FontSize="12" VerticalAlignment="Center"/>
@@ -103,29 +114,29 @@
                 <!-- Right Section: Clear, Settings, and Explicit Window Controls -->
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                     <!-- Clear Current Chat -->
-                    <Button Style="{StaticResource IconButton}" Command="{Binding ClearCurrentChatCommand}" ToolTip="Clear Current Conversation" Margin="0,0,4,0">
+                    <Button Style="{StaticResource IconButton}" Command="{Binding ClearCurrentChatCommand}" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Clear Current Conversation" Margin="0,0,4,0">
                         <Path Data="{StaticResource IconBroom}" Fill="{StaticResource BrushTextSecondary}" Width="15" Height="15" Stretch="Uniform"/>
                     </Button>
 
                     <!-- Settings Dialog -->
-                    <Button Style="{StaticResource IconButton}" Click="BtnOpenSettings_Click" ToolTip="Foundry Local &amp; SQLite Settings" Margin="0,0,12,0">
+                    <Button Style="{StaticResource IconButton}" Click="BtnOpenSettings_Click" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Foundry Local &amp; SQLite Settings" Margin="0,0,12,0">
                         <Path Data="{StaticResource IconSettings}" Fill="{StaticResource BrushTextSecondary}" Width="15" Height="15" Stretch="Uniform"/>
                     </Button>
 
                     <Border Width="1" Height="18" Background="{StaticResource BrushBorder}" Margin="0,0,10,0"/>
 
                     <!-- Minimize Window Button -->
-                    <Button Style="{StaticResource WindowCaptionButton}" Click="BtnMinimize_Click" ToolTip="Minimize">
+                    <Button Style="{StaticResource WindowCaptionButton}" Click="BtnMinimize_Click" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Minimize">
                         <Path Data="{StaticResource IconMinimize}" Fill="{StaticResource BrushTextSecondary}" Width="12" Height="12" Stretch="Uniform"/>
                     </Button>
 
                     <!-- Maximize / Restore Window Button -->
-                    <Button Style="{StaticResource WindowCaptionButton}" Click="BtnMaximize_Click" ToolTip="Maximize / Restore">
-                        <Path Data="{StaticResource IconMaximize}" Fill="{StaticResource BrushTextSecondary}" Width="12" Height="12" Stretch="Uniform"/>
+                    <Button Style="{StaticResource WindowCaptionButton}" Click="BtnMaximize_Click" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Maximize / Restore">
+                        <Path x:Name="MaximizeRestoreIcon" Data="{StaticResource IconMaximize}" Fill="{StaticResource BrushTextSecondary}" Width="12" Height="12" Stretch="Uniform"/>
                     </Button>
 
                     <!-- Close Window Button -->
-                    <Button Style="{StaticResource WindowCaptionCloseButton}" Click="BtnClose_Click" ToolTip="Close Application">
+                    <Button Style="{StaticResource WindowCaptionCloseButton}" Click="BtnClose_Click" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Close Application">
                         <Path Data="{StaticResource IconClose}" Fill="{StaticResource BrushTextSecondary}" Width="12" Height="12" Stretch="Uniform"/>
                     </Button>
                 </StackPanel>
@@ -137,12 +148,12 @@
         <!-- ========================================================================= -->
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <!-- Column 0: History Panel (Defaults to ~40-50% width, resizable, collapsible) -->
-                <ColumnDefinition x:Name="ColHistory" Width="440" MinWidth="0" MaxWidth="800"/>
+                <!-- Column 0: History Panel (Resizable, collapsible) -->
+                <ColumnDefinition x:Name="ColHistory" Width="380" MinWidth="0" MaxWidth="600"/>
                 <!-- Column 1: Draggable Splitter -->
                 <ColumnDefinition x:Name="ColSplitter" Width="8"/>
                 <!-- Column 2: Chat Stream Area -->
-                <ColumnDefinition Width="*" MinWidth="350"/>
+                <ColumnDefinition Width="*" MinWidth="360"/>
             </Grid.ColumnDefinitions>
 
             <!-- ===================================================================== -->
@@ -260,7 +271,8 @@
             <!-- ===================================================================== -->
             <GridSplitter Grid.Column="1" Style="{StaticResource ModernGridSplitter}" 
                           Visibility="{Binding IsSidebarOpen, Converter={StaticResource BoolToVis}}"
-                          ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"/>
+                          ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                          DragCompleted="GridSplitter_DragCompleted"/>
 
             <!-- ===================================================================== -->
             <!-- CHAT AREA (RIGHT SIDE)                                                -->
@@ -360,7 +372,7 @@
                                             <StackPanel Orientation="Horizontal" Visibility="{Binding IsUser, Converter={StaticResource BoolToVis}}">
                                                 <Border Background="{StaticResource BrushUserBubble}" CornerRadius="16,16,4,16" Padding="14,10" MaxWidth="580">
                                                     <StackPanel>
-                                                        <TextBlock Text="{Binding Content}" Foreground="White" FontSize="14" TextWrapping="Wrap" LineHeight="20"/>
+                                                        <TextBox Text="{Binding Content, Mode=OneWay}" Style="{StaticResource SelectableMessageTextBox}" Foreground="White" FontSize="14" PreviewMouseWheel="MessageTextBox_PreviewMouseWheel"/>
                                                         <TextBlock Text="{Binding FormattedTime}" Foreground="#CBD5E1" FontSize="10" HorizontalAlignment="Right" Margin="0,4,0,0"/>
                                                     </StackPanel>
                                                 </Border>
@@ -394,7 +406,7 @@
                                                         </Grid>
 
                                                         <!-- Content -->
-                                                        <TextBlock Grid.Row="1" Text="{Binding Content}" Foreground="{StaticResource BrushTextPrimary}" FontSize="14" TextWrapping="Wrap" LineHeight="22"/>
+                                                        <TextBox Grid.Row="1" Text="{Binding Content, Mode=OneWay}" Style="{StaticResource SelectableMessageTextBox}" Foreground="{StaticResource BrushTextPrimary}" FontSize="14" PreviewMouseWheel="MessageTextBox_PreviewMouseWheel"/>
 
                                                         <!-- Timestamp -->
                                                         <TextBlock Grid.Row="2" Text="{Binding FormattedTime}" Foreground="{StaticResource BrushTextMuted}" FontSize="10" HorizontalAlignment="Right" Margin="0,6,0,0"/>

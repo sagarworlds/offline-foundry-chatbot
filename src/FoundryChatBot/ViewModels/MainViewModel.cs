@@ -1,6 +1,7 @@
 using System;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,9 +16,10 @@ public class MainViewModel : ViewModelBase
 {
     private readonly ISqliteHistoryService _historyService;
     private readonly SettingsService _settingsService;
-    private readonly FoundryLocalService _localSdkService;
-    private readonly FoundryRestService _restService;
-    private readonly FoundryDemoService _demoService;
+    private readonly IFoundryAiService _localSdkService;
+    private readonly IFoundryAiService _restService;
+    private readonly IFoundryAiService _demoService;
+    private readonly Action<string> _copyToClipboard;
 
     private FoundrySettings _settings = new();
     private ConversationSession? _currentSession;
@@ -29,6 +31,10 @@ public class MainViewModel : ViewModelBase
     private string? _copyNotification = null;
 
     private CancellationTokenSource? _generationCts;
+    private Task? _activeGenerationTask;
+    private int _sessionLoadVersion = 0;
+    private int _copyToastVersion = 0;
+    private bool _suppressSessionLoad = false;
 
     public ObservableCollection<ChatMessage> Messages { get; } = new();
     public ObservableCollection<ConversationSession> Sessions { get; } = new();
@@ -48,9 +54,10 @@ public class MainViewModel : ViewModelBase
             {
                 OnPropertyChanged(nameof(CanSend));
                 CommandManager.InvalidateRequerySuggested();
-                if (value != null)
+                if (value != null && !_suppressSessionLoad)
                 {
-                    _ = LoadSessionMessagesAsync(value.Id);
+                    int version = ++_sessionLoadVersion;
+                    _ = LoadSessionMessagesSafeAsync(value.Id, version);
                 }
             }
         }
@@ -127,24 +134,26 @@ public class MainViewModel : ViewModelBase
     public ICommand ToggleSidebarCommand { get; }
 
     public event Action? RequestScrollToBottom;
-    public event Func<FoundrySettings, Task<FoundrySettings?>>? RequestOpenSettingsDialog;
+    public event Func<FoundrySettings, Task<SettingsDialogResult?>>? RequestOpenSettingsDialog;
 
     public MainViewModel(
         ISqliteHistoryService historyService,
         SettingsService settingsService,
-        FoundryLocalService localSdkService,
-        FoundryRestService restService,
-        FoundryDemoService demoService)
+        IFoundryAiService localSdkService,
+        IFoundryAiService restService,
+        IFoundryAiService demoService,
+        Action<string>? copyToClipboard = null)
     {
         _historyService = historyService;
         _settingsService = settingsService;
         _localSdkService = localSdkService;
         _restService = restService;
         _demoService = demoService;
+        _copyToClipboard = copyToClipboard ?? (text => Clipboard.SetText(text));
 
-        SendMessageCommand = new RelayCommand(async () => await SendMessageAsync(), () => CanSend);
+        SendMessageCommand = new AsyncRelayCommand(SendMessageAsync, () => CanSend, HandleCommandError);
         StopGenerationCommand = new RelayCommand(StopGeneration, () => IsGenerating);
-        NewSessionCommand = new RelayCommand(async () => await CreateNewSessionAsync());
+        NewSessionCommand = new AsyncRelayCommand(CreateNewSessionAsync, onError: HandleCommandError);
         SelectSessionCommand = new RelayCommand(param =>
         {
             if (param is ConversationSession session)
@@ -152,33 +161,45 @@ public class MainViewModel : ViewModelBase
                 CurrentSession = session;
             }
         });
-        DeleteSessionCommand = new RelayCommand(async param =>
+        DeleteSessionCommand = new AsyncRelayCommand(async param =>
         {
             if (param is ConversationSession session)
             {
                 await DeleteSessionAsync(session);
             }
-        });
-        ClearCurrentChatCommand = new RelayCommand(async () => await ClearCurrentChatAsync());
+        }, onError: HandleCommandError);
+        ClearCurrentChatCommand = new AsyncRelayCommand(ClearCurrentChatAsync, onError: HandleCommandError);
         CopyMessageCommand = new RelayCommand(param =>
         {
             if (param is ChatMessage msg && !string.IsNullOrEmpty(msg.Content))
             {
-                Clipboard.SetText(msg.Content);
-                _ = ShowCopyFeedbackAsync();
+                try
+                {
+                    _copyToClipboard(msg.Content);
+                    _ = ShowCopyFeedbackAsync("Copied to clipboard!");
+                }
+                catch (ExternalException)
+                {
+                    _ = ShowCopyFeedbackAsync("Clipboard busy, please retry");
+                }
             }
         });
-        SendQuickPromptCommand = new RelayCommand(param =>
+        SendQuickPromptCommand = new AsyncRelayCommand(async param =>
         {
-            if (param is string prompt && !string.IsNullOrWhiteSpace(prompt))
+            if (!IsGenerating && param is string prompt && !string.IsNullOrWhiteSpace(prompt))
             {
                 UserInput = prompt;
-                _ = SendMessageAsync();
+                await SendMessageAsync();
             }
-        });
+        }, param => !IsGenerating && param is string p && !string.IsNullOrWhiteSpace(p), HandleCommandError);
         ToggleSidebarCommand = new RelayCommand(() => IsSidebarOpen = !IsSidebarOpen);
 
         Messages.CollectionChanged += (s, e) => OnPropertyChanged(nameof(HasMessages));
+    }
+
+    private void HandleCommandError(Exception ex)
+    {
+        StatusText = $"Error: {ex.Message}";
     }
 
     public async Task InitializeAsync()
@@ -197,7 +218,17 @@ public class MainViewModel : ViewModelBase
 
         if (Sessions.Count > 0)
         {
-            CurrentSession = Sessions.First();
+            var first = Sessions.First();
+            _suppressSessionLoad = true;
+            try
+            {
+                CurrentSession = first;
+            }
+            finally
+            {
+                _suppressSessionLoad = false;
+            }
+            await LoadSessionMessagesAsync(first.Id, ++_sessionLoadVersion);
         }
         else
         {
@@ -210,18 +241,48 @@ public class MainViewModel : ViewModelBase
 
     public async Task CreateNewSessionAsync()
     {
-        if (IsGenerating)
-            StopGeneration();
+        await StopAndWaitForGenerationAsync();
 
         var newSession = await _historyService.CreateSessionAsync("New Conversation", Settings.ModelAlias);
         Sessions.Insert(0, newSession);
-        CurrentSession = newSession;
+        _suppressSessionLoad = true;
+        try
+        {
+            CurrentSession = newSession;
+        }
+        finally
+        {
+            _suppressSessionLoad = false;
+        }
+        Messages.Clear();
+        StatusText = "New conversation started";
     }
 
-    private async Task LoadSessionMessagesAsync(string sessionId)
+    private async Task LoadSessionMessagesSafeAsync(string sessionId, int version)
     {
-        Messages.Clear();
+        try
+        {
+            await LoadSessionMessagesAsync(sessionId, version);
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Failed to load messages: {ex.Message}";
+        }
+    }
+
+    private async Task LoadSessionMessagesAsync(string sessionId, int version)
+    {
+        await StopAndWaitForGenerationAsync();
+
+        if (version != _sessionLoadVersion || CurrentSession?.Id != sessionId)
+            return;
+
         var msgs = await _historyService.GetMessagesAsync(sessionId);
+
+        if (version != _sessionLoadVersion || CurrentSession?.Id != sessionId)
+            return;
+
+        Messages.Clear();
         foreach (var m in msgs)
         {
             Messages.Add(m);
@@ -229,46 +290,64 @@ public class MainViewModel : ViewModelBase
         RequestScrollToBottom?.Invoke();
     }
 
-    private async Task SendMessageAsync()
+    public Task SendMessageAsync()
     {
         if (string.IsNullOrWhiteSpace(UserInput) || IsGenerating || CurrentSession == null)
-            return;
+            return Task.CompletedTask;
 
-        string prompt = UserInput.Trim();
+        var task = SendMessageInternalAsync(CurrentSession, UserInput.Trim());
+        _activeGenerationTask = task;
+        return task;
+    }
+
+    private async Task SendMessageInternalAsync(ConversationSession targetSession, string prompt)
+    {
         UserInput = string.Empty;
 
-        // Auto-title session if it's the first message
-        if (Messages.Count == 0 || CurrentSession.Title == "New Conversation" || CurrentSession.Title == "New Chat")
+        // Auto-title session on its first message if it still has a default title
+        if (Messages.Count == 0 && (targetSession.Title == "New Conversation" || targetSession.Title == "New Chat"))
         {
             string newTitle = prompt.Length > 28 ? prompt.Substring(0, 28) + "..." : prompt;
-            CurrentSession.Title = newTitle;
-            await _historyService.UpdateSessionTitleAsync(CurrentSession.Id, newTitle);
+            targetSession.Title = newTitle;
+            await _historyService.UpdateSessionTitleAsync(targetSession.Id, newTitle);
         }
 
         var userMessage = new ChatMessage
         {
-            SessionId = CurrentSession.Id,
+            SessionId = targetSession.Id,
             Role = MessageRole.User,
             Content = prompt,
             Timestamp = DateTime.UtcNow,
             Status = MessageStatus.Completed
         };
 
-        Messages.Add(userMessage);
-        await _historyService.SaveMessageAsync(CurrentSession.Id, userMessage);
-        RequestScrollToBottom?.Invoke();
+        if (CurrentSession?.Id == targetSession.Id)
+        {
+            Messages.Add(userMessage);
+            RequestScrollToBottom?.Invoke();
+        }
+        await _historyService.SaveMessageAsync(targetSession.Id, userMessage);
+        targetSession.UpdatedAt = DateTime.UtcNow;
+        MoveSessionToTop(targetSession);
+
+        var historySnapshot = Messages
+            .Where(m => m.SessionId == targetSession.Id && m.Id != userMessage.Id)
+            .ToList();
 
         var assistantMessage = new ChatMessage
         {
-            SessionId = CurrentSession.Id,
+            SessionId = targetSession.Id,
             Role = MessageRole.Assistant,
             Content = string.Empty,
             Timestamp = DateTime.UtcNow,
             Status = MessageStatus.Streaming
         };
 
-        Messages.Add(assistantMessage);
-        RequestScrollToBottom?.Invoke();
+        if (CurrentSession?.Id == targetSession.Id)
+        {
+            Messages.Add(assistantMessage);
+            RequestScrollToBottom?.Invoke();
+        }
 
         IsGenerating = true;
         IsThinking = true;
@@ -282,7 +361,7 @@ public class MainViewModel : ViewModelBase
 
         try
         {
-            var tokenStream = aiService.StreamResponseAsync(Messages.Take(Messages.Count - 1), prompt, Settings, ct);
+            var tokenStream = aiService.StreamResponseAsync(historySnapshot, prompt, Settings, ct);
 
             bool isFirstToken = true;
             await foreach (var token in tokenStream.WithCancellation(ct))
@@ -290,38 +369,72 @@ public class MainViewModel : ViewModelBase
                 if (isFirstToken)
                 {
                     IsThinking = false;
-                    StatusText = "Streaming response...";
+                    if (CurrentSession?.Id == targetSession.Id)
+                        StatusText = "Streaming response...";
                     isFirstToken = false;
                 }
 
                 contentBuilder.Append(token);
                 assistantMessage.Content = contentBuilder.ToString();
-                RequestScrollToBottom?.Invoke();
+                if (Settings.AutoScroll && CurrentSession?.Id == targetSession.Id)
+                {
+                    RequestScrollToBottom?.Invoke();
+                }
             }
 
             assistantMessage.Status = MessageStatus.Completed;
-            StatusText = "Response complete";
+            if (CurrentSession?.Id == targetSession.Id)
+                StatusText = "Response complete";
         }
         catch (OperationCanceledException)
         {
             assistantMessage.Status = MessageStatus.Completed;
-            StatusText = "Generation stopped";
+            if (CurrentSession?.Id == targetSession.Id)
+                StatusText = "Generation stopped";
         }
         catch (Exception ex)
         {
             assistantMessage.Content = (contentBuilder.Length > 0 ? contentBuilder.ToString() + "\n\n" : "") +
                                        $"[Error: {ex.Message}]";
             assistantMessage.Status = MessageStatus.Error;
-            StatusText = "Generation failed";
+            if (CurrentSession?.Id == targetSession.Id)
+                StatusText = "Generation failed";
         }
         finally
         {
             IsThinking = false;
             IsGenerating = false;
-            await _historyService.SaveMessageAsync(CurrentSession.Id, assistantMessage);
+            await _historyService.SaveMessageAsync(targetSession.Id, assistantMessage);
+            targetSession.UpdatedAt = DateTime.UtcNow;
             _generationCts?.Dispose();
             _generationCts = null;
-            RequestScrollToBottom?.Invoke();
+            _activeGenerationTask = null;
+            if (Settings.AutoScroll && CurrentSession?.Id == targetSession.Id)
+            {
+                RequestScrollToBottom?.Invoke();
+            }
+        }
+    }
+
+    private void MoveSessionToTop(ConversationSession session)
+    {
+        int idx = Sessions.IndexOf(session);
+        if (idx > 0)
+        {
+            _suppressSessionLoad = true;
+            try
+            {
+                Sessions.Move(idx, 0);
+                if (_currentSession != session)
+                {
+                    _currentSession = session;
+                    OnPropertyChanged(nameof(CurrentSession));
+                }
+            }
+            finally
+            {
+                _suppressSessionLoad = false;
+            }
         }
     }
 
@@ -330,36 +443,62 @@ public class MainViewModel : ViewModelBase
         _generationCts?.Cancel();
     }
 
-    private async Task ClearCurrentChatAsync()
+    private async Task StopAndWaitForGenerationAsync()
+    {
+        _generationCts?.Cancel();
+        var task = _activeGenerationTask;
+        if (task != null)
+        {
+            try
+            {
+                await task;
+            }
+            catch
+            {
+                // Generation exceptions are already handled in SendMessageInternalAsync
+            }
+        }
+    }
+
+    public async Task ClearCurrentChatAsync()
     {
         if (CurrentSession == null)
             return;
 
-        if (IsGenerating)
-            StopGeneration();
+        await StopAndWaitForGenerationAsync();
 
+        var sessionToReplace = CurrentSession;
         Messages.Clear();
-        // Remove from DB
-        await _historyService.DeleteSessionAsync(CurrentSession.Id);
-        // Re-create empty session
+        await _historyService.DeleteSessionAsync(sessionToReplace.Id);
         var freshSession = await _historyService.CreateSessionAsync("New Conversation", Settings.ModelAlias);
-        int index = Sessions.IndexOf(CurrentSession);
-        if (index >= 0)
+
+        _suppressSessionLoad = true;
+        try
         {
-            Sessions[index] = freshSession;
+            int index = Sessions.IndexOf(sessionToReplace);
+            if (index >= 0)
+            {
+                Sessions[index] = freshSession;
+            }
+            else
+            {
+                Sessions.Insert(0, freshSession);
+            }
+            CurrentSession = freshSession;
         }
-        else
+        finally
         {
-            Sessions.Insert(0, freshSession);
+            _suppressSessionLoad = false;
         }
-        CurrentSession = freshSession;
         StatusText = "Chat cleared";
     }
 
-    private async Task DeleteSessionAsync(ConversationSession session)
+    public async Task DeleteSessionAsync(ConversationSession session)
     {
-        if (IsGenerating && CurrentSession?.Id == session.Id)
-            StopGeneration();
+        if (CurrentSession?.Id == session.Id)
+        {
+            await StopAndWaitForGenerationAsync();
+        }
 
         await _historyService.DeleteSessionAsync(session.Id);
         Sessions.Remove(session);
@@ -381,10 +520,22 @@ public class MainViewModel : ViewModelBase
     {
         if (RequestOpenSettingsDialog != null)
         {
-            var updated = await RequestOpenSettingsDialog(Settings);
-            if (updated != null)
+            var result = await RequestOpenSettingsDialog(Settings);
+            if (result == null)
+                return;
+
+            if (result.HistoryCleared)
             {
-                Settings = updated;
+                await StopAndWaitForGenerationAsync();
+                Messages.Clear();
+                Sessions.Clear();
+                await CreateNewSessionAsync();
+                StatusText = "SQLite history cleared";
+            }
+
+            if (result.UpdatedSettings != null)
+            {
+                Settings = result.UpdatedSettings;
                 await _settingsService.SaveSettingsAsync(Settings);
                 OnPropertyChanged(nameof(CurrentEngineName));
                 StatusText = $"{CurrentEngineName} configured";
@@ -392,17 +543,22 @@ public class MainViewModel : ViewModelBase
         }
     }
 
-    private IFoundryAiService GetActiveAiService() => Settings.Mode switch
-    {
-        FoundryExecutionMode.Sdk => _localSdkService,
-        FoundryExecutionMode.Rest => _restService,
-        _ => _demoService
-    };
+    public IFoundryAiService GetActiveAiService(FoundryExecutionMode? modeOverride = null) =>
+        (modeOverride ?? Settings.Mode) switch
+        {
+            FoundryExecutionMode.Sdk => _localSdkService,
+            FoundryExecutionMode.Rest => _restService,
+            _ => _demoService
+        };
 
-    private async Task ShowCopyFeedbackAsync()
+    private async Task ShowCopyFeedbackAsync(string message)
     {
-        CopyNotification = "Copied to clipboard!";
+        int version = ++_copyToastVersion;
+        CopyNotification = message;
         await Task.Delay(2000);
-        CopyNotification = null;
+        if (version == _copyToastVersion)
+        {
+            CopyNotification = null;
+        }
     }
 }

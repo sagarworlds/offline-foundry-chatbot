@@ -13,9 +13,30 @@ namespace FoundryChatBot.Services;
 
 public class FoundryRestService : IFoundryAiService
 {
-    private static readonly HttpClient _httpClient = new() { Timeout = TimeSpan.FromSeconds(120) };
+    private static readonly HttpClient SharedHttpClient = new() { Timeout = TimeSpan.FromSeconds(120) };
+    private readonly HttpClient _httpClient;
+
+    public FoundryRestService() : this(SharedHttpClient)
+    {
+    }
+
+    public FoundryRestService(HttpClient httpClient)
+    {
+        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+    }
 
     public string ProviderName => "Foundry Local (REST Service)";
+
+    private static string BuildEndpoint(string? restEndpoint, string resource)
+    {
+        string baseUrl = string.IsNullOrWhiteSpace(restEndpoint)
+            ? "http://localhost:5272/v1"
+            : restEndpoint.Trim().TrimEnd('/');
+
+        return baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
+            ? $"{baseUrl}/{resource}"
+            : $"{baseUrl}/v1/{resource}";
+    }
 
     public async IAsyncEnumerable<string> StreamResponseAsync(
         IEnumerable<ChatMessage> history,
@@ -23,10 +44,7 @@ public class FoundryRestService : IFoundryAiService
         FoundrySettings settings,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        string baseUrl = (settings.RestEndpoint ?? "http://localhost:5272/v1").TrimEnd('/');
-        string endpoint = baseUrl.EndsWith("/v1") 
-            ? $"{baseUrl}/chat/completions" 
-            : $"{baseUrl}/v1/chat/completions";
+        string endpoint = BuildEndpoint(settings.RestEndpoint, "chat/completions");
 
         var messagesList = new List<object>();
 
@@ -59,43 +77,52 @@ public class FoundryRestService : IFoundryAiService
             stream = true
         };
 
-        var jsonContent = new StringContent(
+        using var jsonContent = new StringContent(
             JsonSerializer.Serialize(requestPayload),
             Encoding.UTF8,
             "application/json");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        {
+            Content = jsonContent
+        };
 
         HttpResponseMessage? response = null;
         string? requestError = null;
 
         try
         {
-            var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
-            {
-                Content = jsonContent
-            };
             response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            requestError = $"[Timeout Error]: Request to {endpoint} timed out before the server responded.";
         }
         catch (HttpRequestException ex)
         {
             requestError = $"[Connection Error]: Unable to reach Foundry Local REST endpoint at {endpoint}.\n\nPlease ensure the Foundry Local server is running (e.g. `foundry-local serve`) or switch to Demo mode in Settings.\nDetails: {ex.Message}";
         }
 
-        if (requestError != null)
+        if (requestError != null || response == null)
         {
-            yield return requestError;
+            response?.Dispose();
+            yield return requestError ?? "[Connection Error]: No response received from REST endpoint.";
             yield break;
         }
 
-        if (response == null || !response.IsSuccessStatusCode)
+        using var httpResponse = response;
+        if (!httpResponse.IsSuccessStatusCode)
         {
-            string errorBody = response != null 
-                ? await response.Content.ReadAsStringAsync(cancellationToken) 
-                : "No response";
-            yield return $"[HTTP {(int?)response?.StatusCode} {response?.StatusCode}]: {errorBody}";
+            string errorBody = await httpResponse.Content.ReadAsStringAsync(cancellationToken);
+            yield return $"[HTTP {(int)httpResponse.StatusCode} {httpResponse.StatusCode}]: {errorBody}";
             yield break;
         }
 
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        await using var stream = await httpResponse.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream, Encoding.UTF8);
 
         while (await reader.ReadLineAsync(cancellationToken) is { } line)
@@ -106,34 +133,13 @@ public class FoundryRestService : IFoundryAiService
             if (string.IsNullOrWhiteSpace(line))
                 continue;
 
-            if (line.StartsWith("data: "))
+            if (line.StartsWith("data:", StringComparison.Ordinal))
             {
-                string data = line["data: ".Length..].Trim();
+                string data = line["data:".Length..].Trim();
                 if (data == "[DONE]")
                     break;
 
-                string? chunkText = null;
-                try
-                {
-                    using var doc = JsonDocument.Parse(data);
-                    if (doc.RootElement.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
-                    {
-                        var choice = choices[0];
-                        if (choice.TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var contentElem))
-                        {
-                            chunkText = contentElem.GetString();
-                        }
-                        else if (choice.TryGetProperty("text", out var textElem))
-                        {
-                            chunkText = textElem.GetString();
-                        }
-                    }
-                }
-                catch
-                {
-                    // Ignore malformed SSE chunk
-                }
-
+                string? chunkText = ParseSseChunkText(data);
                 if (!string.IsNullOrEmpty(chunkText))
                 {
                     yield return chunkText;
@@ -142,17 +148,45 @@ public class FoundryRestService : IFoundryAiService
         }
     }
 
+    internal static string? ParseSseChunkText(string jsonData)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(jsonData);
+            if (doc.RootElement.TryGetProperty("choices", out var choices) &&
+                choices.ValueKind == JsonValueKind.Array &&
+                choices.GetArrayLength() > 0)
+            {
+                var choice = choices[0];
+                if (choice.TryGetProperty("delta", out var delta) &&
+                    delta.TryGetProperty("content", out var contentElem) &&
+                    contentElem.ValueKind == JsonValueKind.String)
+                {
+                    return contentElem.GetString();
+                }
+
+                if (choice.TryGetProperty("text", out var textElem) &&
+                    textElem.ValueKind == JsonValueKind.String)
+                {
+                    return textElem.GetString();
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed SSE chunk
+        }
+
+        return null;
+    }
+
     public async Task<bool> TestConnectionAsync(FoundrySettings settings)
     {
         try
         {
-            string baseUrl = (settings.RestEndpoint ?? "http://localhost:5272/v1").TrimEnd('/');
-            string modelsEndpoint = baseUrl.EndsWith("/v1") 
-                ? $"{baseUrl}/models" 
-                : $"{baseUrl}/v1/models";
-
+            string modelsEndpoint = BuildEndpoint(settings.RestEndpoint, "models");
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var resp = await _httpClient.GetAsync(modelsEndpoint, cts.Token);
+            using var resp = await _httpClient.GetAsync(modelsEndpoint, cts.Token);
             return resp.IsSuccessStatusCode;
         }
         catch
