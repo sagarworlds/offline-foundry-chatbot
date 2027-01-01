@@ -196,13 +196,45 @@ public class SqliteHistoryService : ISqliteHistoryService, IDisposable
 
     public async Task<List<ConversationSession>> GetSessionsAsync()
     {
-        var sessions = new List<ConversationSession>();
-
         await using var connection = await OpenConnectionAsync();
 
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = "SELECT Id, Title, CreatedAt, UpdatedAt, ModelAlias FROM Sessions ORDER BY UpdatedAt DESC;";
 
+        return await ReadSessionsAsync(cmd);
+    }
+
+    public async Task<List<ConversationSession>> SearchSessionsAsync(string query)
+    {
+        ThrowIfDisposed();
+
+        if (string.IsNullOrWhiteSpace(query))
+            return await GetSessionsAsync();
+
+        string escaped = query.Trim()
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
+        string pattern = $"%{escaped}%";
+
+        await using var connection = await OpenConnectionAsync();
+
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+            SELECT DISTINCT s.Id, s.Title, s.CreatedAt, s.UpdatedAt, s.ModelAlias
+            FROM Sessions s
+            LEFT JOIN Messages m ON m.SessionId = s.Id
+            WHERE s.Title LIKE $pattern ESCAPE '\' OR m.Content LIKE $pattern ESCAPE '\'
+            ORDER BY s.UpdatedAt DESC;
+        ";
+        cmd.Parameters.AddWithValue("$pattern", pattern);
+
+        return await ReadSessionsAsync(cmd);
+    }
+
+    private static async Task<List<ConversationSession>> ReadSessionsAsync(SqliteCommand cmd)
+    {
+        var sessions = new List<ConversationSession>();
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
@@ -262,6 +294,22 @@ public class SqliteHistoryService : ISqliteHistoryService, IDisposable
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = "UPDATE Sessions SET Title = $title, UpdatedAt = $updatedAt WHERE Id = $id;";
         cmd.Parameters.AddWithValue("$title", newTitle);
+        cmd.Parameters.AddWithValue("$updatedAt", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$id", sessionId);
+
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task UpdateSessionModelAsync(string sessionId, string modelAlias)
+    {
+        ThrowIfDisposed();
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+
+        await using var connection = await OpenConnectionAsync();
+
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "UPDATE Sessions SET ModelAlias = $modelAlias, UpdatedAt = $updatedAt WHERE Id = $id;";
+        cmd.Parameters.AddWithValue("$modelAlias", (object?)modelAlias ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$updatedAt", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
         cmd.Parameters.AddWithValue("$id", sessionId);
 
@@ -379,6 +427,52 @@ public class SqliteHistoryService : ISqliteHistoryService, IDisposable
         cmd.Parameters.AddWithValue("$id", messageId);
 
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    public async Task DeleteMessagesByIdsAsync(string sessionId, IEnumerable<string> messageIds)
+    {
+        ThrowIfDisposed();
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentNullException.ThrowIfNull(messageIds);
+
+        var idList = new List<string>();
+        foreach (var id in messageIds)
+        {
+            if (!string.IsNullOrWhiteSpace(id))
+                idList.Add(id);
+        }
+
+        if (idList.Count == 0)
+            return;
+
+        await using var connection = await OpenConnectionAsync();
+        await using var tx = await connection.BeginTransactionAsync();
+
+        await using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = (SqliteTransaction)tx;
+            cmd.CommandText = "DELETE FROM Messages WHERE SessionId = $sessionId AND Id = $id;";
+            var sessionParam = cmd.Parameters.Add("$sessionId", SqliteType.Text);
+            sessionParam.Value = sessionId;
+            var idParam = cmd.Parameters.Add("$id", SqliteType.Text);
+
+            foreach (var id in idList)
+            {
+                idParam.Value = id;
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+
+        await using (var touchCmd = connection.CreateCommand())
+        {
+            touchCmd.Transaction = (SqliteTransaction)tx;
+            touchCmd.CommandText = "UPDATE Sessions SET UpdatedAt = $updatedAt WHERE Id = $id;";
+            touchCmd.Parameters.AddWithValue("$updatedAt", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
+            touchCmd.Parameters.AddWithValue("$id", sessionId);
+            await touchCmd.ExecuteNonQueryAsync();
+        }
+
+        await tx.CommitAsync();
     }
 
     public async Task ClearAllHistoryAsync()

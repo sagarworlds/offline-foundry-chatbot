@@ -261,11 +261,13 @@ public class FoundryRestServiceTests
     }
 
     [Fact]
-    public async Task StreamResponseAsync_SendsSystemPromptAndCompletedHistoryOnly()
+    public async Task StreamResponseAsync_SendsSystemPromptBearerAuthAndTokenSettings()
     {
         string? capturedBody = null;
+        string? capturedAuth = null;
         using var httpClient = new HttpClient(new StubHttpMessageHandler(async (req, _) =>
         {
+            capturedAuth = req.Headers.Authorization?.ToString();
             capturedBody = await req.Content!.ReadAsStringAsync();
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -284,20 +286,42 @@ public class FoundryRestServiceTests
         {
             SystemPrompt = "System prompt",
             ModelAlias = "phi-4-mini",
-            Temperature = 0.4
+            Temperature = 0.4,
+            TopP = 0.85,
+            MaxTokens = 1024
         };
+        settings.SetRestApiKey("test-bearer-token");
 
         await foreach (var _ in service.StreamResponseAsync(history, "Latest prompt", settings)) { }
 
+        Assert.Equal("Bearer test-bearer-token", capturedAuth);
         Assert.NotNull(capturedBody);
         using var doc = JsonDocument.Parse(capturedBody!);
         Assert.Equal("phi-4-mini", doc.RootElement.GetProperty("model").GetString());
         Assert.Equal(0.4, doc.RootElement.GetProperty("temperature").GetDouble());
+        Assert.Equal(0.85, doc.RootElement.GetProperty("top_p").GetDouble());
+        Assert.Equal(1024, doc.RootElement.GetProperty("max_tokens").GetInt32());
         var msgs = doc.RootElement.GetProperty("messages");
         Assert.Equal(3, msgs.GetArrayLength());
         Assert.Equal("system", msgs[0].GetProperty("role").GetString());
         Assert.Equal("user", msgs[1].GetProperty("role").GetString());
         Assert.Equal("Latest prompt", msgs[2].GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task ListModelsAsync_ReturnsModelIdsFromOpenAiPayload()
+    {
+        const string modelsJson = "{\"data\":[{\"id\":\"phi-3.5-mini\"},{\"id\":\"phi-4-mini\"}]}";
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(modelsJson, Encoding.UTF8, "application/json")
+            })));
+
+        var service = new FoundryRestService(httpClient);
+        var models = await service.ListModelsAsync(new FoundrySettings { RestEndpoint = "http://localhost:5272" });
+
+        Assert.Equal(["phi-3.5-mini", "phi-4-mini"], models);
     }
 
     [Theory]

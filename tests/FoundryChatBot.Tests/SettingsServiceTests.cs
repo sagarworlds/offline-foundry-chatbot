@@ -39,18 +39,28 @@ public sealed class SettingsServiceTests : IDisposable
             RestEndpoint = "http://localhost:9999/v1",
             ModelAlias = "phi-4-mini",
             Temperature = 0.25,
+            TopP = 0.85,
+            MaxTokens = 4096,
             SystemPrompt = "Be terse.",
             DatabasePath = customDb,
             AutoScroll = false
         };
+        input.SetRestApiKey("sk-secret-key-123");
 
         await service.SaveSettingsAsync(input);
+        string rawJson = await File.ReadAllTextAsync(_settingsPath);
+        Assert.DoesNotContain("sk-secret-key-123", rawJson);
+        Assert.Contains("dpapi:", rawJson);
+
         var loaded = await service.LoadSettingsAsync();
 
         Assert.Equal(FoundryExecutionMode.Rest, loaded.Mode);
         Assert.Equal("http://localhost:9999/v1", loaded.RestEndpoint);
         Assert.Equal("phi-4-mini", loaded.ModelAlias);
         Assert.Equal(0.25, loaded.Temperature);
+        Assert.Equal(0.85, loaded.TopP);
+        Assert.Equal(4096, loaded.MaxTokens);
+        Assert.Equal("sk-secret-key-123", loaded.GetDecryptedRestApiKey());
         Assert.Equal("Be terse.", loaded.SystemPrompt);
         Assert.Equal(customDb, loaded.DatabasePath);
         Assert.False(loaded.AutoScroll);

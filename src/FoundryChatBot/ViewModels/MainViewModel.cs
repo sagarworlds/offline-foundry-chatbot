@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -27,6 +29,7 @@ public class MainViewModel : ViewModelBase
     private FoundrySettings _settings = new();
     private ConversationSession? _currentSession;
     private string _userInput = string.Empty;
+    private string _searchQuery = string.Empty;
     private bool _isGenerating = false;
     private bool _isThinking = false;
     private string _statusText = "Ready";
@@ -43,6 +46,9 @@ public class MainViewModel : ViewModelBase
     private CancellationTokenSource? _sessionLoadCts;
     private Task? _activeSessionLoadTask;
     private bool _isLoadingSession;
+
+    private CancellationTokenSource? _searchCts;
+    private int _searchVersion;
 
     private int _isWaitingToSend;
     private long _pendingSendEpoch;
@@ -99,6 +105,21 @@ public class MainViewModel : ViewModelBase
         }
     }
 
+    public string SearchQuery
+    {
+        get => _searchQuery;
+        set
+        {
+            if (SetProperty(ref _searchQuery, value))
+            {
+                OnPropertyChanged(nameof(HasSearchQuery));
+                _ = DebouncedSearchSessionsAsync(value);
+            }
+        }
+    }
+
+    public bool HasSearchQuery => !string.IsNullOrWhiteSpace(SearchQuery);
+
     public bool IsGenerating
     {
         get => _isGenerating;
@@ -151,13 +172,23 @@ public class MainViewModel : ViewModelBase
     public ICommand NewSessionCommand { get; }
     public ICommand SelectSessionCommand { get; }
     public ICommand DeleteSessionCommand { get; }
+    public ICommand RenameSessionCommand { get; }
     public ICommand ClearCurrentChatCommand { get; }
+    public ICommand ClearSearchCommand { get; }
     public ICommand CopyMessageCommand { get; }
+    public ICommand CopyTextCommand { get; }
+    public ICommand RegenerateResponseCommand { get; }
+    public ICommand BeginEditMessageCommand { get; }
+    public ICommand CommitEditMessageCommand { get; }
+    public ICommand CancelEditMessageCommand { get; }
+    public ICommand ExportConversationCommand { get; }
     public ICommand SendQuickPromptCommand { get; }
     public ICommand ToggleSidebarCommand { get; }
 
     public event Action? RequestScrollToBottom;
     public event Func<FoundrySettings, Task<SettingsDialogResult?>>? RequestOpenSettingsDialog;
+    public event Func<ConversationSession, Task<string?>>? RequestRenameSessionDialog;
+    public event Func<string, string, Task<string?>>? RequestExportMarkdownDialog;
 
     public MainViewModel(
         ISqliteHistoryService historyService,
@@ -191,22 +222,70 @@ public class MainViewModel : ViewModelBase
                 await DeleteSessionAsync(session);
             }
         }, onError: HandleCommandError);
+        RenameSessionCommand = new AsyncRelayCommand(async param =>
+        {
+            if (param is ConversationSession session && RequestRenameSessionDialog != null)
+            {
+                string? newTitle = await RequestRenameSessionDialog(session);
+                if (!string.IsNullOrWhiteSpace(newTitle))
+                {
+                    await RenameSessionAsync(session, newTitle);
+                }
+            }
+        }, onError: HandleCommandError);
         ClearCurrentChatCommand = new AsyncRelayCommand(ClearCurrentChatAsync, onError: HandleCommandError);
+        ClearSearchCommand = new RelayCommand(() => SearchQuery = string.Empty, () => HasSearchQuery);
         CopyMessageCommand = new RelayCommand(param =>
         {
             if (param is ChatMessage msg && !string.IsNullOrEmpty(msg.Content))
             {
-                try
-                {
-                    _copyToClipboard(msg.Content);
-                    _ = ShowCopyFeedbackAsync("Copied to clipboard!");
-                }
-                catch (ExternalException)
-                {
-                    _ = ShowCopyFeedbackAsync("Clipboard busy, please retry");
-                }
+                CopyTextToClipboard(msg.Content);
             }
         });
+        CopyTextCommand = new RelayCommand(param =>
+        {
+            if (param is string text && !string.IsNullOrEmpty(text))
+            {
+                CopyTextToClipboard(text);
+            }
+        });
+        RegenerateResponseCommand = new AsyncRelayCommand(
+            async param => await RegenerateResponseAsync(param as ChatMessage),
+            param => !IsGenerating && CurrentSession != null && HasMessages,
+            HandleCommandError);
+        BeginEditMessageCommand = new RelayCommand(param =>
+        {
+            if (!IsGenerating && param is ChatMessage msg && msg.IsUser)
+            {
+                foreach (var m in Messages)
+                {
+                    m.IsEditing = false;
+                }
+                msg.EditDraft = msg.Content;
+                msg.IsEditing = true;
+            }
+        }, param => !IsGenerating && param is ChatMessage m && m.IsUser);
+        CommitEditMessageCommand = new AsyncRelayCommand(
+            async param =>
+            {
+                if (param is ChatMessage msg)
+                {
+                    string updated = msg.EditDraft;
+                    msg.IsEditing = false;
+                    await EditAndResendAsync(msg, updated);
+                }
+            },
+            param => !IsGenerating && param is ChatMessage m && m.IsUser && !string.IsNullOrWhiteSpace(m.EditDraft),
+            HandleCommandError);
+        CancelEditMessageCommand = new RelayCommand(param =>
+        {
+            if (param is ChatMessage msg)
+            {
+                msg.IsEditing = false;
+                msg.EditDraft = string.Empty;
+            }
+        });
+        ExportConversationCommand = new AsyncRelayCommand(ExportCurrentConversationAsync, () => CurrentSession != null && HasMessages, HandleCommandError);
         SendQuickPromptCommand = new AsyncRelayCommand(async param =>
         {
             if (!IsGenerating && CurrentSession != null && param is string prompt && !string.IsNullOrWhiteSpace(prompt))
@@ -217,7 +296,24 @@ public class MainViewModel : ViewModelBase
         }, param => !IsGenerating && CurrentSession != null && param is string p && !string.IsNullOrWhiteSpace(p), HandleCommandError);
         ToggleSidebarCommand = new RelayCommand(() => IsSidebarOpen = !IsSidebarOpen);
 
-        Messages.CollectionChanged += (s, e) => OnPropertyChanged(nameof(HasMessages));
+        Messages.CollectionChanged += (s, e) =>
+        {
+            OnPropertyChanged(nameof(HasMessages));
+            RelayCommand.InvalidateRequerySuggested();
+        };
+    }
+
+    private void CopyTextToClipboard(string text)
+    {
+        try
+        {
+            _copyToClipboard(text);
+            _ = ShowCopyFeedbackAsync("Copied to clipboard!");
+        }
+        catch (ExternalException)
+        {
+            _ = ShowCopyFeedbackAsync("Clipboard busy, please retry");
+        }
     }
 
     private void HandleCommandError(Exception ex)
@@ -252,6 +348,93 @@ public class MainViewModel : ViewModelBase
 
         StatusText = $"{CurrentEngineName} Ready";
         OnPropertyChanged(nameof(CurrentEngineName));
+    }
+
+    private async Task DebouncedSearchSessionsAsync(string query)
+    {
+        int version = ++_searchVersion;
+        var cts = new CancellationTokenSource();
+        var prev = Interlocked.Exchange(ref _searchCts, cts);
+        if (prev != null)
+        {
+            try { prev.Cancel(); } catch (ObjectDisposedException) { }
+            prev.Dispose();
+        }
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(query))
+            {
+                await Task.Delay(150, cts.Token);
+            }
+
+            if (version != _searchVersion || cts.IsCancellationRequested)
+                return;
+
+            await SearchSessionsAsync(query);
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer search query
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Search failed: {ex.Message}";
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _searchCts, null, cts);
+            cts.Dispose();
+        }
+    }
+
+    public async Task SearchSessionsAsync(string query)
+    {
+        var results = await _historyService.SearchSessionsAsync(query);
+        var activeSession = CurrentSession;
+
+        _suppressSessionLoad = true;
+        try
+        {
+            Sessions.Clear();
+            foreach (var s in results)
+            {
+                if (activeSession != null && string.Equals(s.Id, activeSession.Id, StringComparison.Ordinal))
+                {
+                    // Reuse existing active instance so bindings and selection stay synchronized
+                    activeSession.Title = s.Title;
+                    activeSession.UpdatedAt = s.UpdatedAt;
+                    activeSession.ModelAlias = s.ModelAlias;
+                    Sessions.Add(activeSession);
+                }
+                else
+                {
+                    Sessions.Add(s);
+                }
+            }
+
+            if (activeSession != null && Sessions.Contains(activeSession))
+            {
+                _currentSession = activeSession;
+                OnPropertyChanged(nameof(CurrentSession));
+            }
+        }
+        finally
+        {
+            _suppressSessionLoad = false;
+        }
+    }
+
+    public async Task RenameSessionAsync(ConversationSession session, string newTitle)
+    {
+        if (session == null || string.IsNullOrWhiteSpace(newTitle))
+            return;
+
+        string trimmed = newTitle.Trim();
+        session.Title = trimmed;
+        await _historyService.UpdateSessionTitleAsync(session.Id, trimmed);
+        session.UpdatedAt = DateTime.UtcNow;
+        StatusText = "Conversation renamed";
     }
 
     public async Task CreateNewSessionAsync()
@@ -447,9 +630,18 @@ public class MainViewModel : ViewModelBase
 
         var targetSession = CurrentSession;
         var prompt = UserInput.Trim();
-        long generationId = Interlocked.Increment(ref _generationSequence);
+        UserInput = string.Empty;
 
-        var task = SendMessageInternalAsync(targetSession, prompt, generationId);
+        return LaunchGenerationPipelineAsync(targetSession, prompt, addNewUserMessage: true);
+    }
+
+    private Task LaunchGenerationPipelineAsync(
+        ConversationSession targetSession,
+        string prompt,
+        bool addNewUserMessage)
+    {
+        long generationId = Interlocked.Increment(ref _generationSequence);
+        var task = ExecuteGenerationAsync(targetSession, prompt, addNewUserMessage, generationId);
         lock (_ctsLock)
         {
             if (_currentGenerationId == generationId && !task.IsCompleted)
@@ -460,7 +652,11 @@ public class MainViewModel : ViewModelBase
         return task;
     }
 
-    private async Task SendMessageInternalAsync(ConversationSession targetSession, string prompt, long generationId)
+    private async Task ExecuteGenerationAsync(
+        ConversationSession targetSession,
+        string prompt,
+        bool addNewUserMessage,
+        long generationId)
     {
         var newCts = new CancellationTokenSource();
         CancellationTokenSource? previousCts;
@@ -485,16 +681,31 @@ public class MainViewModel : ViewModelBase
 
         var ct = newCts.Token;
 
-        bool shouldAutoTitle = !Messages.Any(m => m.SessionId == targetSession.Id) &&
+        bool shouldAutoTitle = addNewUserMessage &&
+                               !Messages.Any(m => m.SessionId == targetSession.Id) &&
                                (targetSession.Title == "New Conversation" || targetSession.Title == "New Chat");
-        var historySnapshot = Messages
-            .Where(m => m.SessionId == targetSession.Id)
-            .ToList();
+
+        List<ChatMessage> historySnapshot;
+        if (addNewUserMessage)
+        {
+            historySnapshot = Messages
+                .Where(m => m.SessionId == targetSession.Id)
+                .ToList();
+        }
+        else
+        {
+            // When regenerating an assistant response, exclude the last user message that acts as userPrompt
+            var sessionMsgs = Messages.Where(m => m.SessionId == targetSession.Id).ToList();
+            if (sessionMsgs.Count > 0 && sessionMsgs[^1].Role == MessageRole.User)
+            {
+                sessionMsgs.RemoveAt(sessionMsgs.Count - 1);
+            }
+            historySnapshot = sessionMsgs;
+        }
 
         IsGenerating = true;
         IsThinking = true;
         StatusText = "Thinking...";
-        UserInput = string.Empty;
 
         ChatMessage? assistantMessage = null;
         var contentBuilder = new StringBuilder();
@@ -503,7 +714,6 @@ public class MainViewModel : ViewModelBase
         {
             ct.ThrowIfCancellationRequested();
 
-            // Auto-title session on its first message if it still has a default title
             if (shouldAutoTitle)
             {
                 string newTitle = prompt.Length > 28 ? prompt.Substring(0, 28) + "..." : prompt;
@@ -513,23 +723,26 @@ public class MainViewModel : ViewModelBase
 
             ct.ThrowIfCancellationRequested();
 
-            var userMessage = new ChatMessage
+            if (addNewUserMessage)
             {
-                SessionId = targetSession.Id,
-                Role = MessageRole.User,
-                Content = prompt,
-                Timestamp = DateTime.UtcNow,
-                Status = MessageStatus.Completed
-            };
+                var userMessage = new ChatMessage
+                {
+                    SessionId = targetSession.Id,
+                    Role = MessageRole.User,
+                    Content = prompt,
+                    Timestamp = DateTime.UtcNow,
+                    Status = MessageStatus.Completed
+                };
 
-            if (CurrentSession?.Id == targetSession.Id)
-            {
-                Messages.Add(userMessage);
-                RequestScrollToBottom?.Invoke();
+                if (CurrentSession?.Id == targetSession.Id)
+                {
+                    Messages.Add(userMessage);
+                    RequestScrollToBottom?.Invoke();
+                }
+                await _historyService.SaveMessageAsync(targetSession.Id, userMessage);
+                targetSession.UpdatedAt = DateTime.UtcNow;
+                MoveSessionToTop(targetSession);
             }
-            await _historyService.SaveMessageAsync(targetSession.Id, userMessage);
-            targetSession.UpdatedAt = DateTime.UtcNow;
-            MoveSessionToTop(targetSession);
 
             ct.ThrowIfCancellationRequested();
 
@@ -607,7 +820,6 @@ public class MainViewModel : ViewModelBase
                 }
                 catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
                 {
-                    // Target session was deleted concurrently before assistant response could be persisted.
                     Trace.TraceWarning($"Skipped saving assistant message for deleted session {targetSession.Id}: {ex.Message}");
                 }
                 catch (Exception ex)
@@ -640,6 +852,116 @@ public class MainViewModel : ViewModelBase
             {
                 RequestScrollToBottom?.Invoke();
             }
+        }
+    }
+
+    public async Task RegenerateResponseAsync(ChatMessage? assistantMessage = null)
+    {
+        if (IsGenerating || CurrentSession == null || _isLoadingSession)
+            return;
+
+        var targetAssistant = assistantMessage ?? Messages.LastOrDefault(m => m.IsAssistant);
+        if (targetAssistant == null)
+            return;
+
+        int assistantIdx = Messages.IndexOf(targetAssistant);
+        if (assistantIdx < 0)
+            return;
+
+        ChatMessage? precedingUser = null;
+        for (int i = assistantIdx - 1; i >= 0; i--)
+        {
+            if (Messages[i].IsUser)
+            {
+                precedingUser = Messages[i];
+                break;
+            }
+        }
+
+        if (precedingUser == null || string.IsNullOrWhiteSpace(precedingUser.Content))
+            return;
+
+        var session = CurrentSession;
+        var toRemove = Messages.Skip(assistantIdx).ToList();
+        foreach (var msg in toRemove)
+        {
+            Messages.Remove(msg);
+        }
+
+        await _historyService.DeleteMessagesByIdsAsync(session.Id, toRemove.Select(m => m.Id));
+        await LaunchGenerationPipelineAsync(session, precedingUser.Content, addNewUserMessage: false);
+    }
+
+    public async Task EditAndResendAsync(ChatMessage userMessage, string updatedPrompt)
+    {
+        if (IsGenerating || CurrentSession == null || _isLoadingSession)
+            return;
+
+        if (userMessage == null || !userMessage.IsUser || string.IsNullOrWhiteSpace(updatedPrompt))
+            return;
+
+        int userIdx = Messages.IndexOf(userMessage);
+        if (userIdx < 0)
+            return;
+
+        var session = CurrentSession;
+        var toRemove = Messages.Skip(userIdx).ToList();
+        foreach (var msg in toRemove)
+        {
+            Messages.Remove(msg);
+        }
+
+        await _historyService.DeleteMessagesByIdsAsync(session.Id, toRemove.Select(m => m.Id));
+        await LaunchGenerationPipelineAsync(session, updatedPrompt.Trim(), addNewUserMessage: true);
+    }
+
+    public static string BuildMarkdownExport(ConversationSession session, IReadOnlyList<ChatMessage> messages)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(messages);
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"# {session.Title}");
+        sb.AppendLine();
+        sb.AppendLine($"- **Model:** `{session.ModelAlias}`");
+        sb.AppendLine($"- **Created:** {session.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}");
+        sb.AppendLine($"- **Updated:** {session.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}");
+        sb.AppendLine();
+        sb.AppendLine("---");
+        sb.AppendLine();
+
+        foreach (var msg in messages)
+        {
+            string speaker = msg.Role switch
+            {
+                MessageRole.User => "User",
+                MessageRole.Assistant => "Foundry Assistant",
+                _ => "System"
+            };
+            sb.AppendLine($"### {speaker} ({msg.FormattedTime})");
+            sb.AppendLine();
+            sb.AppendLine(msg.Content);
+            sb.AppendLine();
+        }
+
+        return sb.ToString();
+    }
+
+    public async Task ExportCurrentConversationAsync()
+    {
+        if (CurrentSession == null || Messages.Count == 0 || RequestExportMarkdownDialog == null)
+            return;
+
+        string safeName = string.Concat(CurrentSession.Title.Select(c =>
+            System.IO.Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim();
+        if (string.IsNullOrWhiteSpace(safeName))
+            safeName = "conversation";
+
+        string markdown = BuildMarkdownExport(CurrentSession, Messages.ToList());
+        string? savedPath = await RequestExportMarkdownDialog($"{safeName}.md", markdown);
+        if (!string.IsNullOrWhiteSpace(savedPath))
+        {
+            StatusText = $"Exported to {System.IO.Path.GetFileName(savedPath)}";
         }
     }
 
@@ -710,7 +1032,7 @@ public class MainViewModel : ViewModelBase
             }
             catch
             {
-                // Generation exceptions are already handled in SendMessageInternalAsync
+                // Generation exceptions are already handled in ExecuteGenerationAsync
             }
         }
     }
@@ -832,6 +1154,7 @@ public class MainViewModel : ViewModelBase
                 CancelPendingSessionLoad();
                 Messages.Clear();
                 Sessions.Clear();
+                SearchQuery = string.Empty;
                 await CreateNewSessionAsync();
                 StatusText = "SQLite history cleared";
             }
@@ -842,6 +1165,11 @@ public class MainViewModel : ViewModelBase
                 {
                     await _settingsService.SaveSettingsAsync(result.UpdatedSettings);
                     Settings = result.UpdatedSettings;
+                    if (CurrentSession != null && !string.Equals(CurrentSession.ModelAlias, Settings.ModelAlias, StringComparison.Ordinal))
+                    {
+                        CurrentSession.ModelAlias = Settings.ModelAlias;
+                        await _historyService.UpdateSessionModelAsync(CurrentSession.Id, Settings.ModelAlias);
+                    }
                     OnPropertyChanged(nameof(CurrentEngineName));
                     StatusText = $"{CurrentEngineName} configured";
                 }

@@ -90,7 +90,7 @@ jobs:
             # Fallback to version declared in csproj
             $csproj = [xml](Get-Content src/FoundryChatBot/FoundryChatBot.csproj)
             $csprojVersion = $csproj.Project.PropertyGroup.Version | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
-            if ([string]::IsNullOrWhiteSpace($csprojVersion)) { $csprojVersion = "1.0.1" }
+            if ([string]::IsNullOrWhiteSpace($csprojVersion)) { $csprojVersion = "1.1.0" }
             $tag = "v$($csprojVersion.Trim() -replace '^[vV]', '')"
           }
 

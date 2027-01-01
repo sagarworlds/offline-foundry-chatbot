@@ -334,4 +334,59 @@ public sealed class MainViewModelTests : IDisposable
 
         Assert.Equal("Clipboard busy, please retry", vm.CopyNotification);
     }
+
+    [Fact]
+    public async Task SearchRenameRegenerateEditAndExport_WorkEndToEnd()
+    {
+        int callCount = 0;
+        var (vm, history) = CreateViewModel(new FakeAiService(_ =>
+        {
+            int n = Interlocked.Increment(ref callCount);
+            return SimpleStream($"Reply #{n}");
+        }));
+        await vm.InitializeAsync();
+
+        var session1 = vm.CurrentSession!;
+        vm.UserInput = "First topic";
+        await vm.SendMessageAsync();
+        await vm.RenameSessionAsync(session1, "Renamed Topic");
+        Assert.Equal("Renamed Topic", session1.Title);
+
+        await vm.CreateNewSessionAsync();
+        var session2 = vm.CurrentSession!;
+        vm.UserInput = "Second topic";
+        await vm.SendMessageAsync();
+
+        // Search filters sessions without breaking active selection
+        await vm.SearchSessionsAsync("Renamed");
+        Assert.Single(vm.Sessions);
+        Assert.Equal(session1.Id, vm.Sessions[0].Id);
+
+        await vm.SearchSessionsAsync("");
+        Assert.Equal(2, vm.Sessions.Count);
+
+        // Regenerate assistant message in session2
+        vm.CurrentSession = session2;
+        var assistantMsg = vm.Messages[1];
+        await vm.RegenerateResponseAsync(assistantMsg);
+        Assert.Equal(2, vm.Messages.Count);
+        Assert.Equal("Reply #3", vm.Messages[1].Content);
+
+        // Edit and resend user message in session2
+        var userMsg = vm.Messages[0];
+        await vm.EditAndResendAsync(userMsg, "Edited prompt");
+        Assert.Equal(2, vm.Messages.Count);
+        Assert.Equal("Edited prompt", vm.Messages[0].Content);
+        Assert.Equal("Reply #4", vm.Messages[1].Content);
+
+        var persisted = await history.GetMessagesAsync(session2.Id);
+        Assert.Equal(2, persisted.Count);
+        Assert.Equal("Edited prompt", persisted[0].Content);
+
+        // Markdown export formatting
+        string md = MainViewModel.BuildMarkdownExport(session2, vm.Messages);
+        Assert.Contains("# ", md);
+        Assert.Contains("Edited prompt", md);
+        Assert.Contains("Reply #4", md);
+    }
 }

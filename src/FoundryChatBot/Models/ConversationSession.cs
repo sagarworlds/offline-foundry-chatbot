@@ -8,6 +8,7 @@ public class ConversationSession : INotifyPropertyChanged
 {
     private string _title = "New Chat";
     private DateTime _updatedAt = DateTime.UtcNow;
+    private string _modelAlias = "phi-3.5-mini";
 
     public string Id { get; set; } = Guid.NewGuid().ToString();
 
@@ -40,7 +41,18 @@ public class ConversationSession : INotifyPropertyChanged
         }
     }
 
-    public string ModelAlias { get; set; } = "phi-3.5-mini";
+    public string ModelAlias
+    {
+        get => _modelAlias;
+        set
+        {
+            if (_modelAlias != value)
+            {
+                _modelAlias = value;
+                OnPropertyChanged();
+            }
+        }
+    }
 
     public string FormattedDate
     {

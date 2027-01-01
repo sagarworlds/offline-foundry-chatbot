@@ -85,6 +85,8 @@ public class FoundryRestService : IFoundryAiService
             model = string.IsNullOrWhiteSpace(settings.ModelAlias) ? "phi-3.5-mini" : settings.ModelAlias,
             messages = messagesList,
             temperature = settings.Temperature,
+            top_p = settings.TopP,
+            max_tokens = settings.MaxTokens,
             stream = true
         };
 
@@ -97,11 +99,12 @@ public class FoundryRestService : IFoundryAiService
         {
             Content = jsonContent
         };
+        AttachAuthorizationHeader(request, settings);
 
         var (response, requestError) = await ExecuteSafeAsync(
             () => _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken),
             $"[Timeout Error]: Request to {endpoint} timed out before the server responded.",
-            ex => $"[Connection Error]: Unable to reach Foundry Local REST endpoint at {endpoint}.\n\nPlease ensure the Foundry Local server is running (e.g. `foundry-local serve`) or switch to Demo mode in Settings.\nDetails: {ex.Message}",
+            ex => $"[Connection Error]: Unable to reach Foundry Local REST endpoint at {endpoint}.\n\nPlease ensure the Foundry Local server is running (e.g. `foundry server start`) or switch to Demo mode in Settings.\nDetails: {ex.Message}",
             cancellationToken);
 
         if (requestError != null || response == null)
@@ -434,6 +437,57 @@ public class FoundryRestService : IFoundryAiService
         return null;
     }
 
+    private static void AttachAuthorizationHeader(HttpRequestMessage request, FoundrySettings settings)
+    {
+        string apiKey = settings.GetDecryptedRestApiKey();
+        if (!string.IsNullOrWhiteSpace(apiKey))
+        {
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
+        }
+    }
+
+    public async Task<IReadOnlyList<string>> ListModelsAsync(FoundrySettings settings, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            string modelsEndpoint = BuildEndpoint(settings.RestEndpoint, "models");
+            if (!TryValidateHttpEndpoint(modelsEndpoint, out var modelsUri))
+                return Array.Empty<string>();
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(5));
+            using var request = new HttpRequestMessage(HttpMethod.Get, modelsUri);
+            AttachAuthorizationHeader(request, settings);
+
+            using var resp = await _httpClient.SendAsync(request, cts.Token);
+            if (!resp.IsSuccessStatusCode)
+                return Array.Empty<string>();
+
+            string json = await resp.Content.ReadAsStringAsync(cts.Token);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+                return Array.Empty<string>();
+
+            var models = new List<string>();
+            foreach (var item in data.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object &&
+                    item.TryGetProperty("id", out var idElem) &&
+                    idElem.ValueKind == JsonValueKind.String)
+                {
+                    string? id = idElem.GetString();
+                    if (!string.IsNullOrWhiteSpace(id))
+                        models.Add(id);
+                }
+            }
+            return models;
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
+    }
+
     public async Task<bool> TestConnectionAsync(FoundrySettings settings)
     {
         try
@@ -445,7 +499,10 @@ public class FoundryRestService : IFoundryAiService
             }
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            using var resp = await _httpClient.GetAsync(modelsUri, cts.Token);
+            using var request = new HttpRequestMessage(HttpMethod.Get, modelsUri);
+            AttachAuthorizationHeader(request, settings);
+
+            using var resp = await _httpClient.SendAsync(request, cts.Token);
             return resp.IsSuccessStatusCode;
         }
         catch

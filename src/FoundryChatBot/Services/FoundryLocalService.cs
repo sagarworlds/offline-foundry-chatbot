@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,7 +11,7 @@ using OpenAiChatCompletionResponse = Betalgo.Ranul.OpenAI.ObjectModels.ResponseM
 
 namespace FoundryChatBot.Services;
 
-public class FoundryLocalService : IFoundryAiService, IDisposable
+public class FoundryLocalService : IFoundryAiService, IFoundryModelCatalogService, IDisposable
 {
     private bool _isInitialized = false;
     private volatile bool _disposed = false;
@@ -142,6 +143,8 @@ public class FoundryLocalService : IFoundryAiService, IDisposable
                     var client = await model.GetChatClientAsync(cancellationToken);
 #pragma warning restore CS0618
                     client.Settings.Temperature = (float)settings.Temperature;
+                    client.Settings.TopP = (float)settings.TopP;
+                    client.Settings.MaxTokens = settings.MaxTokens;
 
                     streamEnumerator = client.CompleteChatStreamingAsync(messages, cancellationToken)
                         .GetAsyncEnumerator(cancellationToken);
@@ -317,6 +320,78 @@ public class FoundryLocalService : IFoundryAiService, IDisposable
             return null;
 
         return choice.Delta?.Content ?? choice.Message?.Content;
+    }
+
+    public async Task<IReadOnlyList<FoundryModelInfo>> ListAvailableModelsAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!await EnsureInitializedAsync(cancellationToken))
+            return Array.Empty<FoundryModelInfo>();
+
+        var manager = FoundryLocalManager.Instance;
+        var catalog = await manager.GetCatalogAsync(cancellationToken);
+
+        var allModels = await catalog.ListModelsAsync(cancellationToken);
+        var cachedAliases = new HashSet<string>(
+            (await catalog.GetCachedModelsAsync(cancellationToken)).Select(m => m.Alias),
+            StringComparer.OrdinalIgnoreCase);
+        var loadedAliases = new HashSet<string>(
+            (await catalog.GetLoadedModelsAsync(cancellationToken)).Select(m => m.Alias),
+            StringComparer.OrdinalIgnoreCase);
+
+        var results = new List<FoundryModelInfo>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in allModels)
+        {
+            if (string.IsNullOrWhiteSpace(m.Alias) || !seen.Add(m.Alias))
+                continue;
+
+            results.Add(new FoundryModelInfo(
+                m.Alias,
+                m.Id,
+                cachedAliases.Contains(m.Alias),
+                loadedAliases.Contains(m.Alias)));
+        }
+
+        return results;
+    }
+
+    public async Task DownloadAndLoadModelAsync(
+        string modelAlias,
+        IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelAlias);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!await EnsureInitializedAsync(cancellationToken))
+        {
+            throw new InvalidOperationException("Foundry Local SDK could not initialize native drivers on this device.");
+        }
+
+        var manager = FoundryLocalManager.Instance;
+        var catalog = await manager.GetCatalogAsync(cancellationToken);
+        var model = await catalog.GetModelAsync(modelAlias.Trim(), cancellationToken)
+            ?? throw new InvalidOperationException($"Model '{modelAlias}' was not found in the Foundry Local catalog.");
+
+        if (!await model.IsCachedAsync(cancellationToken))
+        {
+            await model.DownloadAsync(
+                p => progress?.Report(p <= 1.0f ? p * 100.0 : p),
+                cancellationToken);
+        }
+        else
+        {
+            progress?.Report(100.0);
+        }
+
+        if (!await model.IsLoadedAsync(cancellationToken))
+        {
+            await model.LoadAsync(cancellationToken);
+        }
     }
 
     public async Task<bool> TestConnectionAsync(FoundrySettings settings)

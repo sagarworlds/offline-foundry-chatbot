@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  build-and-test:
+    name: Build & Test (.NET 10 WPF)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        shell: pwsh
+        run: dotnet restore FoundryChatBot.slnx
+
+      - name: Build Debug & Run Unit Tests
+        shell: pwsh
+        run: dotnet test FoundryChatBot.slnx -c Debug --no-restore --verbosity normal
+
+      - name: Build Release & Run Unit Tests
+        shell: pwsh
+        run: dotnet test FoundryChatBot.slnx -c Release --no-restore --verbosity normal

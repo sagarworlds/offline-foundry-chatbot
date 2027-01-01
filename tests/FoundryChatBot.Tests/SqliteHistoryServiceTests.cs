@@ -180,4 +180,38 @@ public sealed class SqliteHistoryServiceTests : IDisposable
         Assert.Single(msgs);
         Assert.Equal("Ephemeral", msgs[0].Content);
     }
+
+    [Fact]
+    public async Task SearchSessionsUpdateModelAndDeleteMessagesByIds_WorkCorrectly()
+    {
+        using var service = new SqliteHistoryService();
+        await service.InitializeAsync(_dbPath);
+
+        var s1 = await service.CreateSessionAsync("Architecture Notes", "phi-3.5-mini");
+        var s2 = await service.CreateSessionAsync("Daily Log", "phi-3.5-mini");
+        await service.UpdateSessionModelAsync(s1.Id, "phi-4-mini");
+
+        var m1 = new ChatMessage { SessionId = s1.Id, Content = "100% private inference", Timestamp = DateTime.UtcNow.AddSeconds(-2) };
+        var m2 = new ChatMessage { SessionId = s2.Id, Content = "Discuss SQLite WAL_mode details", Timestamp = DateTime.UtcNow.AddSeconds(-1) };
+        await service.SaveMessageAsync(s1.Id, m1);
+        await service.SaveMessageAsync(s2.Id, m2);
+
+        // Search by title
+        var byTitle = await service.SearchSessionsAsync("Architecture");
+        Assert.Single(byTitle);
+        Assert.Equal("phi-4-mini", byTitle[0].ModelAlias);
+
+        // Search by message content including LIKE wildcard characters (% and _)
+        var byWildcard = await service.SearchSessionsAsync("100%");
+        Assert.Single(byWildcard);
+        Assert.Equal(s1.Id, byWildcard[0].Id);
+
+        var byUnderscore = await service.SearchSessionsAsync("WAL_mode");
+        Assert.Single(byUnderscore);
+        Assert.Equal(s2.Id, byUnderscore[0].Id);
+
+        // Delete specific message IDs
+        await service.DeleteMessagesByIdsAsync(s2.Id, [m2.Id]);
+        Assert.Empty(await service.GetMessagesAsync(s2.Id));
+    }
 }

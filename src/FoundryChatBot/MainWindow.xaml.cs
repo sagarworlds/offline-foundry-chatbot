@@ -1,6 +1,8 @@
 using System;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls.Primitives;
@@ -13,6 +15,7 @@ using FoundryChatBot.Models;
 using FoundryChatBot.Services;
 using FoundryChatBot.ViewModels;
 using FoundryChatBot.Views;
+using Microsoft.Win32;
 
 namespace FoundryChatBot;
 
@@ -28,6 +31,7 @@ public partial class MainWindow : Window
     private readonly ISqliteHistoryService _sqliteHistoryService;
     private readonly SettingsService _settingsService;
     private readonly FoundryLocalService _localSdkService;
+    private readonly FoundryRestService _restService;
     private HwndSource? _hwndSource;
     private double _lastHistoryWidth = 380;
 
@@ -38,20 +42,22 @@ public partial class MainWindow : Window
         _sqliteHistoryService = new SqliteHistoryService();
         _settingsService = new SettingsService();
         _localSdkService = new FoundryLocalService();
-        var restService = new FoundryRestService();
+        _restService = new FoundryRestService();
         var demoService = new FoundryDemoService();
 
         _viewModel = new MainViewModel(
             _sqliteHistoryService,
             _settingsService,
             _localSdkService,
-            restService,
+            _restService,
             demoService);
 
         DataContext = _viewModel;
 
         _viewModel.RequestScrollToBottom += OnRequestScrollToBottom;
         _viewModel.RequestOpenSettingsDialog += ShowSettingsDialogAsync;
+        _viewModel.RequestRenameSessionDialog += ShowRenameSessionDialogAsync;
+        _viewModel.RequestExportMarkdownDialog += ShowExportMarkdownDialogAsync;
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
         StateChanged += MainWindow_StateChanged;
 
@@ -307,7 +313,9 @@ public partial class MainWindow : Window
         var dialog = new SettingsDialog(
             currentSettings,
             _sqliteHistoryService,
-            mode => _viewModel.GetActiveAiService(mode))
+            mode => _viewModel.GetActiveAiService(mode),
+            _localSdkService,
+            _restService)
         {
             Owner = this
         };
@@ -326,5 +334,32 @@ public partial class MainWindow : Window
         }
 
         return Task.FromResult<SettingsDialogResult?>(null);
+    }
+
+    private Task<string?> ShowRenameSessionDialogAsync(ConversationSession session)
+    {
+        var dialog = new RenameSessionDialog(session.Title)
+        {
+            Owner = this
+        };
+
+        return Task.FromResult(dialog.ShowDialog() == true ? dialog.NewTitle : null);
+    }
+
+    private async Task<string?> ShowExportMarkdownDialogAsync(string defaultFileName, string markdownContent)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Export Conversation to Markdown",
+            FileName = defaultFileName,
+            DefaultExt = ".md",
+            Filter = "Markdown files (*.md)|*.md|Text files (*.txt)|*.txt|All files (*.*)|*.*"
+        };
+
+        if (dialog.ShowDialog(this) != true)
+            return null;
+
+        await File.WriteAllTextAsync(dialog.FileName, markdownContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        return dialog.FileName;
     }
 }
